@@ -1,6 +1,6 @@
 import {
   canonicalKey, commandText, configText, configWithRuleNames, ctlOptions, displayKey, earlierMatchingRule, eventKey, expression, expressionText,
-  initialState, isKey, isManualExpression, key, keyboard, keys, keysInStep, labels, parseKeyInfo, stepsFromRecording, stepText, uid,
+  initialState, isKey, isManualExpression, key, keyboard, keyboardLabels, keys, keysInStep, labels, parseKeyInfo, stepsFromRecording, stepText, uid,
 } from "./model.js";
 import { applyTesterOutput, openKeymapperTester, runKeymapper } from "./simulator.js";
 
@@ -17,13 +17,13 @@ const sections = {
 };
 const ctl = { shell: "bash", operations: [{ flag: "--next-key-info", value: "" }], pasted: "" };
 const sim = {
-  trial: [], staged: [], group: "single", hold: 35, pause: 250, layout: "us", optionsOpen: false,
+  trial: [], staged: [], group: "single", hold: 35, pause: 250, layout: "us", optionsOpen: false, showTriggers: true,
   context: { title: "", windowClass: "", path: "", device: "", deviceId: "" }, customConfig: null, useCustomConfig: false,
   output: null, ruleNames: {}, error: "", running: false, revision: 0,
 };
 const tester = {
   session: null, active: false, text: "", inputDown: new Set(), outputDown: new Set(),
-  recent: new Map(), last: [], events: [], ruleNames: {}, error: "", timer: null,
+  outputHistory: new Set(), last: [], events: [], ruleNames: {}, error: "",
 };
 const storageStatus = document.querySelector("#save-status");
 function readDraft() {
@@ -40,6 +40,7 @@ try {
 }
 try {
   const trial = JSON.parse(sessionStorage.getItem(trialStorageKey));
+  sim.showTriggers = trial?.showTriggers !== false;
   if (typeof trial?.text === "string") {
     sim.customConfig = trial.text;
     sim.useCustomConfig = trial.enabled === true;
@@ -129,9 +130,9 @@ window.addEventListener("storage", ({ key }) => {
   }
 });
 
-function saveTrialConfig() {
+function saveTrialSettings() {
   try {
-    sessionStorage.setItem(trialStorageKey, JSON.stringify({ enabled: sim.useCustomConfig, text: sim.customConfig }));
+    sessionStorage.setItem(trialStorageKey, JSON.stringify({ enabled: sim.useCustomConfig, text: sim.customConfig, showTriggers: sim.showTriggers }));
   } catch {
     announce("This trial configuration could not be saved for reload. Keep this tab open or copy the text.");
   }
@@ -260,8 +261,8 @@ function simBar() {
 
 const highlightedKey = (names, name) => names.has(name) || names.has(name.replace(/Left$|Right$/, ""));
 
-function activeKeys() {
-  if (tester.active) return new Set([...tester.outputDown, ...tester.recent.keys()]);
+function previousOutputKeys() {
+  if (tester.active) return tester.outputHistory;
   return new Set((sim.output ?? []).filter(({ type }) => type === "down" || type === "wheel").map(({ detail }) => displayKey(detail)));
 }
 
@@ -314,9 +315,20 @@ ${html(sim.customConfig)}</textarea></label><p id="sim-config-limit" class="erro
   </details>`;
 }
 
+function keyboardView() {
+  return keyboard.map(({ id, label, rows }) => `
+    <div class="keyboard-block keyboard-${id}" role="group" aria-label="${label}">
+      ${rows.map((row, index) => row.map((cell) => {
+        if (typeof cell === "number") return `<span data-row="${index + 1}" data-units="${cell}" aria-hidden="true"></span>`;
+        const [name, units = 4, height = 1] = Array.isArray(cell) ? cell : [cell];
+        return `<button type="button" class="keyboard-key" data-action="sim-key" data-key="${html(name)}"
+          data-row="${index + 1}" data-units="${units}" data-rows="${height}"
+          aria-label="Add ${html(name)} to trial" title="${html(name)}">${html(keyboardLabels[name] ?? name)}</button>`;
+      }).join("")).join("")}
+    </div>`).join("");
+}
+
 function simulatorView() {
-  const mapped = new Set(state.mappings.flatMap(({ input }) => isManualExpression(input) ? [] : input.steps.flatMap(keysInStep).map(displayKey)));
-  const active = activeKeys();
   return heading(...sections.simulator)
     + `<section class="panel keyboard-panel">
       ${titleRow("Typing tester", "", info("About simulation coverage", "Runs the Keymapper 5.8.1 engine for Linux in your browser. Choose a text layout and supply simulated window or device values under Simulation settings."))}
@@ -329,8 +341,12 @@ ${html(tester.text)}</textarea></label>
         </div>
         <div id="tester-output" class="tester-output">${testerOutput()}</div>
       </div>
-      <div class="keyboard-scroll"><div class="keyboard">${keyboard.map((row) => `<div class="keyboard-row">${row.map((name) => `<button type="button" class="keyboard-key ${highlightedKey(mapped, name) && !sim.useCustomConfig ? "mapped" : ""} ${highlightedKey(active, name) ? "output-key" : ""} ${sim.staged.includes(name) ? "staged" : ""}" data-action="sim-key" data-key="${html(name)}" aria-label="Add ${html(name)} to trial" title="${html(name)}" ${name === "Space" ? 'data-wide="space"' : name.length > 5 && !name.startsWith("Arrow") ? 'data-wide="yes"' : ""}>${html(labels[name] ?? name)}</button>`).join("")}</div>`).join("")}</div></div>
-      <div class="keyboard-legend"><span><i class="legend-input"></i> Visual mapping trigger</span><span><i class="legend-output"></i> Simulated output</span></div>
+      <div class="keyboard-legend">
+        <label class="trigger-toggle"><input type="checkbox" id="show-mapping-triggers" ${sim.showTriggers ? "checked" : ""}><i class="legend-input" aria-hidden="true"></i> Show mapping triggers</label>
+        <span><i class="legend-output-held" aria-hidden="true"></i> Output held</span>
+        <span><i class="legend-output-prior" aria-hidden="true"></i> Previously output</span>
+      </div>
+      <div class="keyboard-scroll" role="region" aria-label="Full-size keyboard" tabindex="0"><div class="keyboard">${keyboardView()}</div></div>
       <div class="queued-trial-heading"><h3>Queued trial</h3><p class="muted">Build or record a sequence to replay with precise timing.</p></div>
       <div class="trial-controls">
         <label>Keyboard entry<select id="sim-group">${option("single", "Individual keys", sim.group)}${option("chord", "Group as chord", sim.group)}${option("held", "Hold then press", sim.group)}</select></label>
@@ -359,8 +375,25 @@ ${html(tester.text)}</textarea></label>
 }
 
 function refreshKeyboard() {
-  const keys = activeKeys();
-  workspace.querySelectorAll(".keyboard-key").forEach((node) => node.classList.toggle("output-key", highlightedKey(keys, node.dataset.key)));
+  const mapped = sim.showTriggers && !sim.useCustomConfig
+    ? new Set(state.mappings.flatMap(({ input }) => isManualExpression(input) ? [] : input.steps.flatMap(keysInStep).map(displayKey)))
+    : new Set();
+  const held = tester.active ? tester.outputDown : new Set();
+  const previous = previousOutputKeys();
+  for (const node of workspace.querySelectorAll(".keyboard-key")) {
+    const name = node.dataset.key;
+    const trigger = highlightedKey(mapped, name);
+    const pressed = highlightedKey(held, name);
+    const released = !pressed && highlightedKey(previous, name);
+    const staged = sim.staged.includes(name);
+    node.classList.toggle("mapped", trigger);
+    node.classList.toggle("output-held", pressed);
+    node.classList.toggle("output-prior", released);
+    node.classList.toggle("staged", staged);
+    const status = [pressed && "Output held", released && "Previously output", trigger && "Mapping trigger", staged && "Queued"].filter(Boolean).join(", ");
+    if (status) node.setAttribute("aria-description", status);
+    else node.removeAttribute("aria-description");
+  }
 }
 
 function refreshTrace() {
@@ -385,8 +418,7 @@ function resetTester(clearText = false) {
   tester.last = [];
   tester.inputDown.clear();
   tester.outputDown.clear();
-  tester.recent.clear();
-  clearTimeout(tester.timer);
+  tester.outputHistory.clear();
   if (clearText) tester.text = "";
   const field = workspace.querySelector("#test-typing");
   if (!field) return;
@@ -400,27 +432,16 @@ function releaseTesterKeys() {
   tester.inputDown.clear();
 }
 
-function expireTesterHighlights() {
-  clearTimeout(tester.timer);
-  const now = performance.now();
-  for (const [name, expiry] of tester.recent) {
-    if (expiry <= now) tester.recent.delete(name);
-  }
-  refreshKeyboard();
-  if (tester.recent.size) tester.timer = setTimeout(expireTesterHighlights, Math.max(0, Math.min(...tester.recent.values()) - now));
-}
-
 function onTesterEvents(events) {
   const field = workspace.querySelector("#test-typing");
   if (!field || !events.length) return;
   const output = new Set();
-  const expiry = performance.now() + 450;
   for (const event of events) {
     const name = displayKey(event.detail);
     if (event.type === "up") tester.outputDown.delete(name);
     if (event.type === "down" || event.type === "wheel") {
       output.add(name);
-      tester.recent.set(name, expiry);
+      tester.outputHistory.add(name);
     }
     if (event.type === "down") {
       tester.outputDown.add(name);
@@ -434,7 +455,6 @@ function onTesterEvents(events) {
   }
   tester.events = [...tester.events, ...events].slice(-80);
   refreshTrace();
-  expireTesterHighlights();
 }
 
 function startTester() {
@@ -445,7 +465,6 @@ function startTester() {
     tester.error = message;
     tester.inputDown.clear();
     tester.outputDown.clear();
-    tester.recent.clear();
     refreshTrace();
   };
   try {
@@ -555,6 +574,7 @@ function render() {
   releaseTesterKeys();
   workspace.innerHTML = viewRenderers[view]();
   document.body.dataset.view = view;
+  if (view === "simulator") refreshKeyboard();
   document.querySelectorAll("#navigation button").forEach((entry) => {
     if (entry.dataset.view === view) entry.setAttribute("aria-current", "page");
     else entry.removeAttribute("aria-current");
@@ -1177,6 +1197,11 @@ workspace.addEventListener("click", (event) => {
 });
 
 workspace.addEventListener("change", ({ target }) => {
+  if (target.id === "show-mapping-triggers") {
+    sim.showTriggers = target.checked;
+    saveTrialSettings();
+    refreshKeyboard();
+  }
   if (target.id === "sim-group") {
     stopRecording(false);
     queueStaged();
@@ -1193,7 +1218,7 @@ workspace.addEventListener("change", ({ target }) => {
   if (target.id === "sim-custom") {
     sim.useCustomConfig = target.checked;
     if (target.checked && sim.customConfig === null) sim.customConfig = configText(state);
-    saveTrialConfig();
+    saveTrialSettings();
     resetTester();
     invalidateTrial();
     render();
@@ -1222,7 +1247,7 @@ workspace.addEventListener("input", ({ target }) => {
   if (target.id === "sim-config") {
     sim.customConfig = target.value;
     document.querySelector("#sim-config-limit").hidden = target.value.length <= 65536;
-    saveTrialConfig();
+    saveTrialSettings();
     resetTester();
     invalidateTrial();
     refreshTrace();

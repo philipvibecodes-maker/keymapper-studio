@@ -35,7 +35,7 @@ B >> C`);
   await expect(trace).toContainText("Virtual1 on");
   await expect(trace).toContainText("Config line 5");
   await expect(trace).toContainText("↓ C");
-  await expect(page.getByRole("button", { name: "Add C to trial" })).toHaveClass(/output-key/);
+  await expect(page.getByRole("button", { name: "Add C to trial" })).toHaveClass(/output-prior/);
 
   await page.getByLabel("Device name").fill("Another keyboard");
   await run(page);

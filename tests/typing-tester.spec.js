@@ -16,11 +16,13 @@ test("types Keymapper output and highlights the remapped key as it is held", asy
   await field.focus();
   await page.keyboard.down("KeyA");
   const output = page.getByRole("button", { name: "Add B to trial", exact: true });
-  await expect(output).toHaveClass(/output-key/);
-  await expect(page.getByRole("button", { name: "Add A to trial", exact: true })).not.toHaveClass(/output-key/);
+  await expect(output).toHaveClass(/output-held/);
+  await expect(page.getByRole("button", { name: "Add A to trial", exact: true })).not.toHaveClass(/output-held/);
   await expect(field).toHaveValue("b");
   await page.keyboard.up("KeyA");
-  await expect(output).not.toHaveClass(/output-key/);
+  await expect(output).toHaveClass(/output-prior/);
+  await expect(output).not.toHaveClass(/output-held/);
+  await expect(output).toHaveAccessibleDescription("Previously output");
 
   await page.keyboard.press("Shift+KeyA");
   await page.keyboard.press("KeyC");
@@ -28,11 +30,13 @@ test("types Keymapper output and highlights the remapped key as it is held", asy
   await page.keyboard.press("Enter");
   await page.keyboard.press("KeyD");
   await expect(field).toHaveValue("bB\nd");
+  await expect(output).toHaveClass(/output-prior/);
   await expect(field).toBeFocused();
   await expect(page.locator(".trace")).toContainText("Mapping 1");
 
   await page.getByRole("button", { name: "Clear text" }).click();
   await expect(field).toHaveValue("");
+  await expect(output).not.toHaveClass(/output-prior/);
   await expect(field).toBeFocused();
   await page.keyboard.press("KeyA");
   await expect(field).toHaveValue("b");

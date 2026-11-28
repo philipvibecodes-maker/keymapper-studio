@@ -105,7 +105,7 @@ test("simulates first-match precedence, release phases, chords, and pass-through
   await expect(page.locator(".trace")).toContainText("Release");
   await expect(page.locator(".trace")).toContainText("↓ B");
   await expect(page.locator(".trace")).toContainText("Pass-through");
-  await expect(page.getByRole("button", { name: "Add B to trial" })).toHaveClass(/output-key/);
+  await expect(page.getByRole("button", { name: "Add B to trial" })).toHaveClass(/output-prior/);
 
   await page.getByRole("button", { name: "Clear", exact: true }).click();
   await page.getByLabel("Keyboard entry").selectOption("held");

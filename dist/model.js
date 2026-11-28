@@ -1,19 +1,52 @@
 export const uid = () => crypto.randomUUID();
 export const key = (value) => ({ type: "keys", keys: [value] });
 
+// Each layout cell is a key, a spacer in quarter-key units, or a key with
+// its width in quarter-key units and optional height in rows.
 export const keyboard = [
-  "Escape F1 F2 F3 F4 F5 F6 F7 F8 F9 F10 F11 F12 Delete",
-  "Backquote 1 2 3 4 5 6 7 8 9 0 Minus Equal Backspace",
-  "Tab Q W E R T Y U I O P BracketLeft BracketRight Backslash",
-  "CapsLock A S D F G H J K L Semicolon Quote Enter",
-  "ShiftLeft Z X C V B N M Comma Period Slash ShiftRight ArrowUp",
-  "ControlLeft MetaLeft AltLeft Space AltRight MetaRight ControlRight ArrowLeft ArrowDown ArrowRight",
-].map((row) => row.split(" "));
+  {
+    id: "main", label: "Main keyboard",
+    rows: [
+      ["Escape", 4, ..."F1 F2 F3 F4".split(" "), 2, ..."F5 F6 F7 F8".split(" "), 2, ..."F9 F10 F11 F12".split(" ")],
+      [..."Backquote 1 2 3 4 5 6 7 8 9 0 Minus Equal".split(" "), ["Backspace", 8]],
+      [["Tab", 6], ..."Q W E R T Y U I O P BracketLeft BracketRight".split(" "), ["Backslash", 6]],
+      [["CapsLock", 7], ..."A S D F G H J K L Semicolon Quote".split(" "), ["Enter", 9]],
+      [["ShiftLeft", 9], ..."Z X C V B N M Comma Period Slash".split(" "), ["ShiftRight", 11]],
+      [["ControlLeft", 5], ["MetaLeft", 5], ["AltLeft", 5], ["Space", 25],
+        ["AltRight", 5], ["MetaRight", 5], ["ContextMenu", 5], ["ControlRight", 5]],
+    ],
+  },
+  {
+    id: "navigation", label: "Navigation and arrows",
+    rows: [
+      ["PrintScreen", "ScrollLock", "Pause"],
+      ["Insert", "Home", "PageUp"],
+      ["Delete", "End", "PageDown"],
+      [],
+      [4, "ArrowUp"],
+      ["ArrowLeft", "ArrowDown", "ArrowRight"],
+    ],
+  },
+  {
+    id: "numpad", label: "Numeric keypad",
+    rows: [
+      [],
+      ["NumLock", "NumpadDivide", "NumpadMultiply", "NumpadSubtract"],
+      ["Numpad7", "Numpad8", "Numpad9", ["NumpadAdd", 4, 2]],
+      ["Numpad4", "Numpad5", "Numpad6"],
+      ["Numpad1", "Numpad2", "Numpad3", ["NumpadEnter", 4, 2]],
+      [["Numpad0", 8], "NumpadDecimal"],
+    ],
+  },
+];
 
-const extras = "Insert Home End PageUp PageDown PrintScreen ScrollLock Pause ContextMenu NumLock Numpad0 Numpad1 Numpad2 Numpad3 Numpad4 Numpad5 Numpad6 Numpad7 Numpad8 Numpad9 NumpadAdd NumpadSubtract NumpadMultiply NumpadDivide NumpadDecimal NumpadEnter AudioVolumeMute AudioVolumeUp AudioVolumeDown MediaPlayPause MediaStop MediaTrackNext MediaTrackPrevious ButtonLeft ButtonRight ButtonMiddle ButtonBack ButtonForward WheelUp WheelDown WheelLeft WheelRight IntlBackslash IntlRo IntlYen Convert NonConvert KanaMode";
+const layoutKeys = keyboard.flatMap(({ rows }) => rows.flatMap((row) =>
+  row.filter((cell) => typeof cell !== "number").map((cell) => Array.isArray(cell) ? cell[0] : cell)));
+
+const extras = "AudioVolumeMute AudioVolumeUp AudioVolumeDown MediaPlayPause MediaStop MediaTrackNext MediaTrackPrevious ButtonLeft ButtonRight ButtonMiddle ButtonBack ButtonForward WheelUp WheelDown WheelLeft WheelRight IntlBackslash IntlRo IntlYen Convert NonConvert KanaMode";
 const modifiers = ["Shift", "Control", "Alt", "Meta"];
 export const keys = [...new Set([
-  ...keyboard.flat(), ...extras.split(" "), ...modifiers,
+  ...layoutKeys, ...extras.split(" "), ...modifiers,
   ...Array.from({ length: 12 }, (_, i) => `F${i + 13}`),
   ...Array.from({ length: 256 }, (_, i) => `Virtual${i}`),
 ])];
@@ -24,20 +57,45 @@ export const labels = {
   Control: "Ctrl", MetaLeft: "Meta", MetaRight: "Meta", AltLeft: "Alt", AltRight: "Alt",
   ShiftLeft: "Shift", ShiftRight: "Shift", ArrowUp: "↑", ArrowLeft: "←", ArrowDown: "↓", ArrowRight: "→",
 };
+export const keyboardLabels = { ...labels,
+  PrintScreen: "PrtSc", ScrollLock: "Scroll", Insert: "Ins", Delete: "Del", PageUp: "PgUp", PageDown: "PgDn",
+  ContextMenu: "Menu", NumLock: "Num", NumpadDivide: "/", NumpadMultiply: "×", NumpadSubtract: "−",
+  NumpadAdd: "+", NumpadEnter: "Enter", NumpadDecimal: ".",
+  Numpad0: "0", Numpad1: "1", Numpad2: "2", Numpad3: "3", Numpad4: "4",
+  Numpad5: "5", Numpad6: "6", Numpad7: "7", Numpad8: "8", Numpad9: "9",
+};
 export const canonicalKey = (name) => /^(Key[A-Z]|Digit[0-9])$/.test(name) ? name.at(-1) : name;
 const keySet = new Set(keys);
 
-// Linux scan codes for the keys displayed on the keyboard, in row order.
-const displayScanCodes = [
-  0x01, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40, 0x41, 0x42, 0x43, 0x44, 0x57, 0x58, 0x6f,
-  0x29, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
-  0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x2b,
-  0x3a, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x1c,
-  0x2a, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x67,
-  0x1d, 0x7d, 0x38, 0x39, 0x64, 0x7e, 0x61, 0x69, 0x6c, 0x6a,
-];
-const visibleKeys = keyboard.flat();
-const scanNames = new Map(displayScanCodes.map((code, index) => [code, visibleKeys[index]]));
+// Linux scan codes normalized to the physical keys shown on the keyboard.
+const scanNames = new Map([
+  [0x01, "Escape"], [0x3b, "F1"], [0x3c, "F2"], [0x3d, "F3"],
+  [0x3e, "F4"], [0x3f, "F5"], [0x40, "F6"], [0x41, "F7"],
+  [0x42, "F8"], [0x43, "F9"], [0x44, "F10"], [0x57, "F11"],
+  [0x58, "F12"], [0x6f, "Delete"], [0x29, "Backquote"], [0x02, "1"],
+  [0x03, "2"], [0x04, "3"], [0x05, "4"], [0x06, "5"],
+  [0x07, "6"], [0x08, "7"], [0x09, "8"], [0x0a, "9"],
+  [0x0b, "0"], [0x0c, "Minus"], [0x0d, "Equal"], [0x0e, "Backspace"],
+  [0x0f, "Tab"], [0x10, "Q"], [0x11, "W"], [0x12, "E"],
+  [0x13, "R"], [0x14, "T"], [0x15, "Y"], [0x16, "U"],
+  [0x17, "I"], [0x18, "O"], [0x19, "P"], [0x1a, "BracketLeft"],
+  [0x1b, "BracketRight"], [0x2b, "Backslash"], [0x3a, "CapsLock"], [0x1e, "A"],
+  [0x1f, "S"], [0x20, "D"], [0x21, "F"], [0x22, "G"],
+  [0x23, "H"], [0x24, "J"], [0x25, "K"], [0x26, "L"],
+  [0x27, "Semicolon"], [0x28, "Quote"], [0x1c, "Enter"], [0x2a, "ShiftLeft"],
+  [0x2c, "Z"], [0x2d, "X"], [0x2e, "C"], [0x2f, "V"],
+  [0x30, "B"], [0x31, "N"], [0x32, "M"], [0x33, "Comma"],
+  [0x34, "Period"], [0x35, "Slash"], [0x36, "ShiftRight"], [0x67, "ArrowUp"],
+  [0x1d, "ControlLeft"], [0x7d, "MetaLeft"], [0x38, "AltLeft"], [0x39, "Space"],
+  [0x64, "AltRight"], [0x7e, "MetaRight"], [0x61, "ControlRight"], [0x69, "ArrowLeft"],
+  [0x6c, "ArrowDown"], [0x6a, "ArrowRight"], [0x63, "PrintScreen"], [0x46, "ScrollLock"],
+  [0x77, "Pause"], [0x6e, "Insert"], [0x66, "Home"], [0x68, "PageUp"],
+  [0x6b, "End"], [0x6d, "PageDown"], [0x7f, "ContextMenu"], [0x45, "NumLock"],
+  [0x62, "NumpadDivide"], [0x37, "NumpadMultiply"], [0x4a, "NumpadSubtract"], [0x4e, "NumpadAdd"],
+  [0x60, "NumpadEnter"], [0x53, "NumpadDecimal"], [0x52, "Numpad0"], [0x4f, "Numpad1"],
+  [0x50, "Numpad2"], [0x51, "Numpad3"], [0x4b, "Numpad4"], [0x4c, "Numpad5"],
+  [0x4d, "Numpad6"], [0x47, "Numpad7"], [0x48, "Numpad8"], [0x49, "Numpad9"],
+]);
 
 function scanCode(name) {
   if (!/^(?:0x[0-9a-f]{1,4}|[0-9]{2,5})$/i.test(name)) return null;

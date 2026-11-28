@@ -1,0 +1,734 @@
+import {
+  approximate, canonicalKey, commandText, configText, ctlOptions, eventKey, expression, expressionText,
+  initialState, isKey, key, keyboard, keys, labels, matchTrial, parseKeyInfo, stepText, traceOutput, uid,
+} from "./model.js";
+
+const workspace = document.querySelector("#workspace");
+const dialog = document.querySelector("#editor");
+const storageKey = "keymapper-studio-v1";
+const sections = {
+  mappings: ["Mappings", "Assign new actions to keys, chords, and sequences."],
+  macros: ["Macros", "Build reusable sequences you can run from any mapping."],
+  simulator: ["Simulator", "Try your mappings and inspect the keys they send."],
+  ctl: ["keymapperctl", "Build commands to run in a local terminal with Keymapper running."],
+};
+const ctl = { shell: "bash", operations: [{ flag: "--next-key-info", value: "" }], pasted: "" };
+const sim = { trial: [], staged: [], group: "single", output: [], virtual: new Set() };
+const storageStatus = document.querySelector("#save-status");
+let state;
+try {
+  const stored = JSON.parse(localStorage.getItem(storageKey));
+  state = stored?.version === 1 && Array.isArray(stored.mappings) && Array.isArray(stored.macros) ? stored : initialState();
+} catch {
+  state = initialState();
+}
+let view = "mappings";
+let editor;
+let recording;
+let toastTimer;
+
+const html = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+const option = (value, label, selected) => `<option value="${html(value)}" ${value === selected ? "selected" : ""}>${html(label)}</option>`;
+const button = (action, label, attrs = "", variant = "") => `<button type="button" class="button ${variant}" data-action="${action}" ${attrs}>${label}</button>`;
+const kbd = (name) => `<kbd title="${html(name)}">${html(labels[name] ?? name)}</kbd>`;
+const info = (label, body) => `<details class="hint"><summary aria-label="${html(label)}" title="${html(label)}">?</summary><p>${html(body)}</p></details>`;
+const heading = (title, subtitle, actions = "") => `<header class="page-head"><div><h1>${title}</h1><p>${subtitle}</p></div>${actions}</header>`;
+const iconButton = (action, label, icon, attrs = "") => button(action, `<span aria-hidden="true">${icon}</span>`, `aria-label="${label}" title="${label}" ${attrs}`, "icon");
+const titleRow = (title, subtitle, action = "") => `<header class="panel-header"><div><h2>${title}</h2>${subtitle ? `<p>${subtitle}</p>` : ""}</div>${action}</header>`;
+const stepLabels = { keys: "Keys", wait: "Delay", hold: "Hold key", text: "Type text", break: "On release", macro: "Run macro" };
+const keyboardList = `<datalist id="key-options">${keys.map((name) => option(name, name)).join("")}</datalist>`;
+
+function announce(message) {
+  const notice = document.querySelector("#announcement");
+  clearTimeout(toastTimer);
+  notice.textContent = message;
+  notice.hidden = false;
+  toastTimer = setTimeout(() => { notice.hidden = true; }, 4200);
+}
+
+function saveState() {
+  try {
+    localStorage.setItem(storageKey, JSON.stringify(state));
+    storageStatus.textContent = "Saved on this device";
+  } catch {
+    storageStatus.textContent = "Browser storage unavailable";
+    announce("Browser storage is unavailable. Download your config to keep it.");
+  }
+  sim.output = [];
+  sim.virtual.clear();
+}
+
+function preview() {
+  const pre = document.querySelector("#config-preview");
+  const notice = document.querySelector("#config-error");
+  let config;
+  try {
+    config = configText(state);
+    pre.innerHTML = config.trimEnd().split("\n").map((line) => {
+      if (line.startsWith("#")) return `<span class="comment">${html(line)}</span>`;
+      const mapping = line.match(/^(.*?) (>>)(?: (.*))?$/);
+      if (mapping) return `<span class="syntax-input">${html(mapping[1])}</span> <span class="syntax-arrow">&gt;&gt;</span> <span class="syntax-output">${html(mapping[3])}</span>`;
+      return html(line);
+    }).join("\n");
+    notice.hidden = true;
+  } catch (error) {
+    pre.textContent = "";
+    notice.textContent = error.message;
+    notice.hidden = false;
+  }
+  document.querySelector("#download").disabled = !config;
+  document.querySelector("#copy-config").disabled = !config;
+}
+
+async function copy(value) {
+  try {
+    await navigator.clipboard.writeText(value);
+    announce("Copied to clipboard");
+  } catch {
+    const field = document.createElement("textarea");
+    field.value = value;
+    field.setAttribute("aria-label", "Text to copy");
+    Object.assign(field.style, { position: "fixed", opacity: "0" });
+    document.body.append(field);
+    field.select();
+    const copied = document.execCommand("copy");
+    field.remove();
+    announce(copied ? "Copied to clipboard" : "Clipboard unavailable. Select and copy the preview.");
+  }
+}
+
+document.querySelector("#copy-config").onclick = () => copy(configText(state));
+document.querySelector("#download").onclick = () => {
+  const url = URL.createObjectURL(new Blob([configText(state)], { type: "text/plain" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "keymapper.conf";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+};
+
+function stepSummary(step) {
+  if (step.type === "keys") return `<span class="key-step">${step.keys.map(kbd).join('<span class="plus">+</span>')}</span>`;
+  if (step.type === "macro") return `<span class="chip macro-chip">${html(state.macros.find(({ id }) => id === step.id)?.name ?? "Choose macro")}</span>`;
+  if (step.type === "text") return `<span class="chip">${html(JSON.stringify(step.value))}</span>`;
+  if (step.type === "hold") return `${kbd(step.key)} <span class="chip">${html(step.ms)} ms</span>`;
+  if (step.type === "wait") return `<span class="chip">${html(step.ms)} ms</span>`;
+  return '<span class="chip">On release</span>';
+}
+
+function expressionSummary(expr) {
+  return approximate(expr)
+    ? `<code class="raw-chip">${html(expr.raw || "Suppress")}</code>`
+    : expr.steps.map(stepSummary).join('<span class="sequence-gap">›</span>') || '<span class="muted">Suppress</span>';
+}
+
+function mappingWarnings(index) {
+  const current = state.mappings[index].input;
+  if (approximate(current)) return "Advanced trigger";
+  const earlier = state.mappings.slice(0, index);
+  const first = matchTrial(earlier, current.steps)[0]?.rule;
+  if (!first) return "";
+  return first.input.steps.length === current.steps.length ? "Earlier matching trigger" : "Shadowed by an earlier trigger";
+}
+
+function mappingsView() {
+  const count = state.mappings.length;
+  const row = (mapping, index) => {
+    const ref = `data-id="${mapping.id}"`;
+    const warning = mappingWarnings(index);
+    return `<div class="rule-row">
+      <button class="rule-name" data-action="edit-rule" ${ref}><span>${html(mapping.name)}</span>${warning ? `<small class="warning">${warning}</small>` : ""}</button>
+      <div class="keys rule-input" aria-label="Input">${expressionSummary(mapping.input)}</div><span class="mapping-arrow" aria-hidden="true">→</span>
+      <div class="keys rule-output" aria-label="Output">${expressionSummary(mapping.output)}</div>
+      <div class="row-actions">
+        ${iconButton("move-rule-up", "Move mapping up", "↑", `${ref} ${index === 0 ? "disabled" : ""}`)}
+        ${iconButton("move-rule-down", "Move mapping down", "↓", `${ref} ${index === count - 1 ? "disabled" : ""}`)}
+        ${iconButton("duplicate-rule", "Duplicate mapping", "⧉", ref)}
+        ${iconButton("delete-rule", "Delete mapping", "×", ref)}
+      </div>
+    </div>`;
+  };
+  return heading(...sections.mappings, button("add-rule", "<span aria-hidden='true'>＋</span> Add mapping", "", "primary"))
+    + `<section class="panel">
+      ${titleRow("Mapping rules", `${count} ${count === 1 ? "rule" : "rules"} · First matching rule wins`, info("About mapping order", "Place specific chords and sequences above simpler triggers that share their first key. An earlier rule can consume the key before a later rule matches."))}
+      ${count ? `<div class="rules"><div class="rule-head" aria-hidden="true"><span>RULE</span><span>INPUT</span><span></span><span>OUTPUT</span><span></span></div>${state.mappings.map(row).join("")}</div>` : '<p class="empty">Add a mapping to connect a trigger to an output.</p>'}
+    </section>`;
+}
+
+function macrosView() {
+  const cards = state.macros.map((macro) => {
+    const count = macro.steps.length;
+    const uses = state.mappings.filter(({ output }) => !approximate(output) && output.steps.some((step) => step.type === "macro" && step.id === macro.id)).length;
+    return `<article class="panel macro-card">${titleRow(html(macro.name), `${count} ${count === 1 ? "step" : "steps"} · Used in ${uses} ${uses === 1 ? "mapping" : "mappings"}`, button("edit-macro", "Edit macro", `data-id="${macro.id}"`))}
+      <div class="macro-chain keys">${macro.steps.map(stepSummary).join('<span class="sequence-gap">›</span>')}</div>
+      <footer>${button("delete-macro", "Delete", `data-id="${macro.id}"`, "quiet")}</footer></article>`;
+  });
+  return heading(...sections.macros, button("add-macro", "<span aria-hidden='true'>＋</span> New macro", "", "primary"))
+    + (cards.length ? `<div class="macro-grid">${cards.join("")}</div>` : '<p class="panel empty">Create a macro to reuse an output sequence across mappings.</p>');
+}
+
+function simBar() {
+  const trial = sim.trial.map(stepSummary).join('<span class="sequence-gap">›</span>');
+  return `${trial || '<span class="muted">No keys queued</span>'}
+    ${sim.staged.length ? `<span class="muted">Grouping</span> ${sim.staged.map(kbd).join("")}` : ""}`;
+}
+
+const highlightedKey = (names, name) => names.has(name) || names.has(name.replace(/Left$|Right$/, ""));
+function simulatorView() {
+  const mapped = new Set(state.mappings.flatMap(({ input }) => approximate(input) ? [] : input.steps.flatMap((step) => step.keys)));
+  const active = new Set(sim.output.flatMap(({ events }) => events.flatMap(({ highlights }) => highlights ?? [])));
+  return heading(...sections.simulator)
+    + `<section class="panel keyboard-panel">
+      ${titleRow("Keyboard", "Select keys below or record a trial with your keyboard.", info("About simulation coverage", "The simulator previews complete trials for visual rules and macros. Keymapper handles live timing and advanced expressions. Run an exported config in Keymapper to verify those details."))}
+      <div class="keyboard-scroll"><div class="keyboard">${keyboard.map((row) => `<div class="keyboard-row">${row.map((name) => `<button type="button" class="keyboard-key ${highlightedKey(mapped, name) ? "mapped" : ""} ${highlightedKey(active, name) ? "output-key" : ""} ${sim.staged.includes(name) ? "staged" : ""}" data-action="sim-key" data-key="${html(name)}" aria-label="Add ${html(name)} to trial" title="${html(name)}" ${name === "Space" ? 'data-wide="space"' : name.length > 5 && !name.startsWith("Arrow") ? 'data-wide="yes"' : ""}>${html(labels[name] ?? name)}</button>`).join("")}</div>`).join("")}</div></div>
+      <div class="keyboard-legend"><span><i class="legend-input"></i> Mapped trigger</span><span><i class="legend-output"></i> Simulated output</span></div>
+      <div class="trial-controls">
+        <label>Keyboard entry<select id="sim-group">${option("single", "Individual keys", sim.group)}${option("chord", "Group as chord", sim.group)}${option("held", "Hold then press", sim.group)}</select></label>
+        ${button("queue-group", "Queue group", `${sim.staged.length ? "" : "disabled"}`)}
+        ${button("record-trial", "Record trial", 'id="record-trial"')}
+      </div>
+      <form id="sim-key-picker" class="trial-controls">
+        <label>Other key<input id="sim-other-key" list="key-options" autocomplete="off" placeholder="e.g. F13"></label>
+        <button class="button" type="submit">Queue key</button>
+        ${keyboardList}
+      </form>
+      <div class="trial-readout"><div class="keys" id="trial-keys" aria-live="polite">${simBar()}</div><div class="actions">${button("clear-trial", "Clear", "", "quiet")}${button("run-trial", "Run simulation", "", "primary")}</div></div>
+    </section>
+    <section class="panel trace">
+      ${titleRow("Event trace", "Preview for visual rules and macros.", sim.virtual.size ? `<span class="chip">${html([...sim.virtual].join(", "))} on</span>` : "")}
+      ${state.mappings.some(({ input, output }) => approximate(input) || approximate(output)) ? '<p class="callout">This config contains advanced expressions. An advanced trigger may change the result in Keymapper.</p>' : ""}
+      ${sim.output.length ? `<ol class="event-list">${sim.output.map(({ title, events }) => `<li><strong>${html(title)}</strong>
+        <ul>${events.map(({ phase, elapsed, message }) => `<li><span class="chip">${html(phase)}</span><span>${elapsed === undefined ? "" : `<small>${elapsed} ms</small> `}${html(message)}</span></li>`).join("")}</ul></li>`).join("")}</ol>` : '<p class="empty">Run a trial to see the mapping and its output events.</p>'}
+    </section>`;
+}
+
+function commandStatus() {
+  const pre = document.querySelector("#command-preview");
+  if (!pre) return;
+  try {
+    pre.textContent = commandText(ctl.operations, ctl.shell);
+    document.querySelector('[data-action="copy-command"]').disabled = !ctl.operations.length;
+    document.querySelector("#command-error").hidden = true;
+  } catch (error) {
+    pre.textContent = "";
+    document.querySelector('[data-action="copy-command"]').disabled = true;
+    const notice = document.querySelector("#command-error");
+    notice.textContent = error.message;
+    notice.hidden = false;
+  }
+}
+
+function updateInfo() {
+  const items = parseKeyInfo(ctl.pasted);
+  document.querySelector("#key-info-result").innerHTML = items.map(({ name, code }) => `<div class="info-row">
+    ${name ? kbd(name) : ""}${code ? `<code>${html(code)}</code>` : ""}
+    ${name ? button("apply-info", "Use key name", `data-key="${html(name)}"`) : ""}
+    ${code ? button("apply-info", "Use scan code", `data-key="${html(code)}"`) : ""}
+  </div>`).join("") || (ctl.pasted.trim() ? '<p class="error">No key name or scan code found. Paste the output from Next Key Info.</p>' : "");
+}
+
+function ctlView() {
+  const commands = Object.entries({
+    "--next-key-info": "Next Key Info", "--set-config": "Load config", "--input": "Inject input",
+    "--output": "Inject output", "--type": "Type text", "--press": "Press key", "--release": "Release key",
+    "--wait": "Wait", "--toggle": "Toggle virtual key", "--timeout": "Set timeout", "--notify": "Notify",
+  });
+  return heading(...sections.ctl)
+    + `<section class="panel command-panel">
+      ${titleRow("Command builder", "Operations run in the order shown.", info("Command builder help", "Inject input sends keys through your mappings. Inject output goes straight to the focused app. PowerShell commands target PowerShell 7.3 or newer with Standard native argument passing."))}
+      <div class="ctl-content"><label>Shell<select id="shell">${option("bash", "Bash", ctl.shell)}${option("powershell", "PowerShell 7.3+", ctl.shell)}</select></label>
+      <div class="ctl-operations">
+      ${ctl.operations.map(({ flag, value }, index) => `<div class="ctl-row">
+        <label>Operation<select aria-label="Operation" data-ctl-flag="${index}">${commands.map(([flagValue, label]) => option(flagValue, label, flag)).join("")}</select></label>
+        ${ctlOptions[flag] ? `<label>${ctlOptions[flag]}<input data-ctl-value="${index}" value="${html(value)}"></label>` : '<span></span>'}
+        <div class="row-actions">
+          ${iconButton("ctl-up", "Move operation up", "↑", `data-index="${index}" ${index === 0 ? "disabled" : ""}`)}
+          ${iconButton("ctl-down", "Move operation down", "↓", `data-index="${index}" ${index === ctl.operations.length - 1 ? "disabled" : ""}`)}
+          ${iconButton("ctl-delete", "Remove operation", "×", `data-index="${index}"`)}
+        </div>
+      </div>`).join("")}</div>
+      ${button("ctl-add", "＋ Add operation")}
+      <p class="error" id="command-error" role="status" hidden></p><pre id="command-preview" tabindex="0"></pre>
+      ${button("copy-command", "Copy command", "", "primary")}</div>
+    </section>
+    <section class="panel info-panel">
+      ${titleRow("Next Key Info", "Run the command, press a key, then paste its output below.")}
+      <div class="ctl-content"><label>Terminal output<textarea id="key-info" rows="4" placeholder="key_name = 'CapsLock'&#10;scan_code = 0x003A">${html(ctl.pasted)}</textarea></label><div id="key-info-result" aria-live="polite"></div></div>
+    </section>`;
+}
+
+const viewRenderers = { mappings: mappingsView, macros: macrosView, simulator: simulatorView, ctl: ctlView };
+function render() {
+  workspace.innerHTML = viewRenderers[view]();
+  document.body.dataset.view = view;
+  document.querySelectorAll("#navigation button").forEach((entry) => {
+    if (entry.dataset.view === view) entry.setAttribute("aria-current", "page");
+    else entry.removeAttribute("aria-current");
+  });
+  if (view === "ctl") {
+    commandStatus();
+    updateInfo();
+  }
+  preview();
+}
+
+document.querySelector("#navigation").onclick = (event) => {
+  const name = event.target.closest("[data-view]")?.dataset.view;
+  if (!name) return;
+  stopRecording(false);
+  view = name;
+  render();
+};
+
+function keyPicker(scope) {
+  return `<div class="key-picker">
+    <label>Search keys<input data-key-picker="${scope}" list="key-options" autocomplete="off" placeholder="e.g. CapsLock"></label>
+    <label>Add as<select data-key-shape="${scope}"><option value="single">Next key</option><option value="chord">Join previous as chord</option><option value="held">Hold previous key</option></select></label>
+    ${button("add-key", "Add key", `data-scope="${scope}"`)}
+  </div>`;
+}
+
+function stepEditor(step, index, scope, total) {
+  const ref = `data-scope="${scope}" data-index="${index}"`;
+  let field = stepSummary(step);
+  if (step.type === "wait" || step.type === "hold") {
+    field = `${step.type === "hold" ? `<label>Hold key<input ${ref} data-field="key" list="key-options" value="${html(step.key)}"></label>` : ""}
+      <label>Milliseconds<input ${ref} data-field="ms" type="number" min="1" max="65535" value="${html(step.ms)}"></label>`;
+  }
+  if (step.type === "text") field = `<label>Text<textarea ${ref} data-field="value" rows="2">${html(step.value)}</textarea></label>`;
+  if (step.type === "macro") field = `<label>Macro<select aria-label="Macro" ${ref} data-field="id">${option("", "Choose a macro", step.id)}${state.macros.map(({ id, name }) => option(id, name, step.id)).join("")}</select></label>`;
+  return `<li class="step-row"><span class="step-kind">${stepLabels[step.type]}</span><div class="step-fields">${field}</div><div class="row-actions">
+    ${iconButton("step-up", "Move step up", "↑", `${ref} ${index === 0 ? "disabled" : ""}`)}
+    ${iconButton("step-down", "Move step down", "↓", `${ref} ${index === total - 1 ? "disabled" : ""}`)}
+    ${iconButton("step-delete", "Remove step", "×", ref)}
+    </div></li>`;
+}
+
+function stepsEditor(steps, scope) {
+  const output = scope !== "input";
+  return `<ol class="step-list">${steps.map((step, index) => stepEditor(step, index, scope, steps.length)).join("")}</ol>
+    ${steps.length ? "" : `<p class="muted">${scope === "output" ? "Empty output suppresses the trigger." : "No steps yet."}</p>`}
+    ${keyPicker(scope)}
+    ${output ? `<div class="add-steps">
+      ${["text", "wait", "hold", "break", ...(scope === "output" && state.macros.length ? ["macro"] : [])].map((type) => button("add-step", `＋ ${stepLabels[type]}`, `data-scope="${scope}" data-type="${type}"`)).join("")}
+      ${info("About output steps", "A delay pauses output and input processing in Keymapper. On release splits what happens at key-down and key-up. A held key stays pressed for the chosen duration.")}
+    </div>` : ""}
+    <div class="record-row">${button("record", scope === "macro" ? "Record macro keys" : `Record ${scope}`, `data-scope="${scope}"`)}</div>`;
+}
+
+function expressionEditor(expr, scope) {
+  const title = scope === "input" ? "Input" : "Output";
+  const hint = scope === "input" ? "Successive keys make a sequence. A chord matches keys pressed together. Hold previous key requires the earlier key to be down when the next is pressed. Use the picker for Tab or keys reserved by your browser." : "An empty output consumes the trigger. Advanced expressions are exported verbatim and need verification in Keymapper.";
+  return `<section class="edit-section">
+    <header><h3>${title}</h3>${info(`About ${scope}`, hint)}<label class="mode-label">Entry mode<select aria-label="${title} entry mode" data-mode="${scope}">${option("visual", "Visual", expr.mode)}${option("raw", "Manual expression", expr.mode)}</select></label></header>
+    ${expr.mode === "visual" ? stepsEditor(expr.steps, scope) : `<label>${title} expression<input data-raw="${scope}" value="${html(expr.raw)}" spellcheck="false" placeholder="${scope === "input" ? "Control{K}" : "Escape"}"></label>`}
+  </section>`;
+}
+
+function renderEditor() {
+  const macro = editor.kind === "macro";
+  const item = editor.value;
+  dialog.innerHTML = `<form id="editor-form">
+    <header class="dialog-heading"><div><p class="eyebrow">${macro ? "MACRO EDITOR" : "MAPPING EDITOR"}</p><h2 id="dialog-title">${editor.exists ? "Edit" : "New"} ${macro ? "macro" : "mapping"}</h2></div>
+      ${iconButton("close-editor", "Close editor", "×")}
+    </header>
+    <div class="dialog-body">
+      <label>${macro ? "Macro name" : "Mapping name"}<input id="editor-name" value="${html(item.name)}" placeholder="${macro ? "mySequence" : "e.g. Quick save"}" autocomplete="off"></label>
+      ${macro ? `<section class="edit-section"><header><h3>Macro steps</h3>${info("About macro names", "Use a lowercase first letter, then letters, numbers, or underscores. Refer to the macro by name in your config.")}</header>${stepsEditor(item.steps, "macro")}</section>`
+        : expressionEditor(item.input, "input") + expressionEditor(item.output, "output")}
+      <p id="editor-error" class="error" role="status" hidden></p>
+      ${keyboardList}
+    </div>
+    <footer class="dialog-footer">${button("close-editor", "Cancel")}<button type="submit" class="button primary">Save ${macro ? "macro" : "mapping"}</button></footer>
+  </form>`;
+  dialog.setAttribute("aria-labelledby", "dialog-title");
+}
+
+function openEditor(kind, item, start = "input") {
+  const existing = Boolean(item);
+  const defaults = kind === "macro" ? { id: uid(), name: "", steps: [] } : { id: uid(), name: "", input: expression([]), output: expression([]) };
+  editor = { kind, exists: existing, value: item ? structuredClone(item) : defaults };
+  if (start !== "input") editor.value.input.steps.push(key(start));
+  renderEditor();
+  dialog.showModal();
+  dialog.querySelector("#editor-name").focus();
+}
+
+function editorError(message) {
+  const error = dialog.querySelector("#editor-error");
+  error.textContent = message;
+  error.hidden = false;
+}
+
+function scopedSteps(scope) {
+  return scope === "macro" ? editor.value.steps : editor.value[scope].steps;
+}
+
+function move(items, index, delta) {
+  const target = index + delta;
+  if (target >= 0 && target < items.length) [items[index], items[target]] = [items[target], items[index]];
+}
+
+function addPicked(scope) {
+  const field = dialog.querySelector(`[data-key-picker="${scope}"]`);
+  const shape = dialog.querySelector(`[data-key-shape="${scope}"]`).value;
+  const name = canonicalKey(field.value.trim());
+  if (!isKey(name)) {
+    editorError("Choose a known Keymapper key or enter a scan code.");
+    field.focus();
+    return;
+  }
+  const steps = scopedSteps(scope);
+  const last = steps.at(-1);
+  if (shape !== "single") {
+    if (last?.type !== "keys") {
+      editorError("Add a key first, then join the next key to it.");
+      return;
+    }
+    if (last.keys.includes(name)) {
+      editorError("A chord or held group needs distinct keys.");
+      return;
+    }
+    last.keys.push(name);
+    last.shape = shape;
+  } else steps.push(key(name));
+  renderEditor();
+  dialog.querySelector(`[data-key-picker="${scope}"]`).focus();
+}
+
+function captureStep(capture, name) {
+  if (!capture.down.size) capture.steps.push(key(name));
+  else if (!capture.steps.at(-1).keys.includes(name)) {
+    capture.steps.at(-1).keys.push(name);
+    capture.steps.at(-1).shape = "chord";
+  }
+  capture.down.add(name);
+}
+
+function updateRecording() {
+  if (!recording) return;
+  recording.bar.querySelector("output").textContent = recording.steps.map((step) => step.keys.join(" + ")).join("  ›  ") || "Listening for keys…";
+}
+
+function startRecording(scope, trigger) {
+  stopRecording(false);
+  const bar = document.createElement("div");
+  bar.className = "recording";
+  bar.tabIndex = -1;
+  bar.setAttribute("aria-label", "Key recorder");
+  bar.innerHTML = `<span class="record-dot" aria-hidden="true"></span><output aria-live="polite"></output>
+    <div class="actions">${button("finish-recording", "Use recording")}${button("cancel-recording", "Cancel recording")}</div>
+    <div class="pointer-capture" aria-label="Mouse recording area">Click or scroll here to record mouse input</div>`;
+  const pointer = bar.querySelector(".pointer-capture");
+  const mouseKeys = ["ButtonLeft", "ButtonMiddle", "ButtonRight", "ButtonBack", "ButtonForward"];
+  pointer.addEventListener("pointerdown", (event) => {
+    const name = mouseKeys[event.button];
+    if (event.pointerType !== "mouse" || !name || !recording) return;
+    event.preventDefault();
+    pointer.setPointerCapture(event.pointerId);
+    captureStep(recording, name);
+    updateRecording();
+  });
+  pointer.addEventListener("pointerup", (event) => recording?.down.delete(mouseKeys[event.button]));
+  pointer.addEventListener("lostpointercapture", () => {
+    for (const name of mouseKeys) recording?.down.delete(name);
+  });
+  pointer.addEventListener("contextmenu", (event) => event.preventDefault());
+  pointer.addEventListener("wheel", (event) => {
+    if (!recording || !event.deltaX && !event.deltaY) return;
+    event.preventDefault();
+    const name = Math.abs(event.deltaX) > Math.abs(event.deltaY)
+      ? (event.deltaX > 0 ? "WheelRight" : "WheelLeft")
+      : (event.deltaY > 0 ? "WheelDown" : "WheelUp");
+    captureStep(recording, name);
+    recording.down.delete(name);
+    updateRecording();
+  }, { passive: false });
+  trigger.parentElement.insertAdjacentElement("afterend", bar);
+  recording = { scope, trigger, bar, steps: [], down: new Set() };
+  updateRecording();
+  bar.focus();
+}
+
+function stopRecording(apply) {
+  if (!recording) return;
+  const capture = recording;
+  recording = null;
+  capture.bar.remove();
+  if (apply && capture.steps.length) {
+    if (capture.scope === "sim") {
+      sim.trial.push(...capture.steps);
+      render();
+      document.querySelector("#record-trial")?.focus();
+    } else {
+      scopedSteps(capture.scope).push(...capture.steps);
+      renderEditor();
+      dialog.querySelector(`[data-action="record"][data-scope="${capture.scope}"]`)?.focus();
+    }
+  } else {
+    capture.trigger.focus();
+    if (apply) announce("Record at least one key.");
+  }
+}
+
+window.addEventListener("keydown", (event) => {
+  if (!recording) return;
+  if (event.key === "Tab") return;
+  if (event.target.closest?.("button") && ["Enter", " "].includes(event.key)) return;
+  event.preventDefault();
+  event.stopPropagation();
+  const name = eventKey(event);
+  if (name && !event.repeat && !recording.down.has(name)) captureStep(recording, name);
+  updateRecording();
+}, true);
+window.addEventListener("keyup", (event) => {
+  if (recording) recording.down.delete(eventKey(event));
+}, true);
+window.addEventListener("blur", () => {
+  if (!recording) return;
+  stopRecording(false);
+  announce("Recording canceled when the window lost focus.");
+});
+
+dialog.addEventListener("cancel", (event) => {
+  if (!recording) return;
+  event.preventDefault();
+  stopRecording(false);
+});
+dialog.addEventListener("close", () => { if (!dialog.open) editor = null; });
+dialog.addEventListener("input", (event) => {
+  const field = event.target;
+  if (field.id === "editor-name") editor.value.name = field.value;
+  if (field.dataset.raw) editor.value[field.dataset.raw].raw = field.value;
+  if (field.dataset.field) scopedSteps(field.dataset.scope)[Number(field.dataset.index)][field.dataset.field] = field.value;
+});
+dialog.addEventListener("change", ({ target }) => {
+  const scope = target.dataset.mode;
+  if (!scope) return;
+  const expr = editor.value[scope];
+  if (target.value === "raw" && !expr.raw) {
+    try { expr.raw = expressionText(expr, state.macros); } catch { expr.raw = ""; }
+  }
+  expr.mode = target.value;
+  renderEditor();
+  dialog.querySelector(`[data-mode="${scope}"]`).focus();
+});
+dialog.addEventListener("keydown", (event) => {
+  const picker = event.target.dataset.keyPicker;
+  if (picker && event.key === "Enter") {
+    event.preventDefault();
+    addPicked(picker);
+  }
+});
+dialog.addEventListener("submit", (event) => {
+  event.preventDefault();
+  if (recording) return;
+  const item = editor.value;
+  item.name = item.name.trim();
+  if (!item.name) {
+    editorError("Enter a name.");
+    dialog.querySelector("#editor-name").focus();
+    return;
+  }
+  if (editor.kind === "macro") {
+    const previous = state.macros.find(({ id }) => id === item.id);
+    if (previous && previous.name !== item.name && manualReference(previous.name)) {
+      editorError("Update manual expressions that reference the old name before renaming this macro.");
+      return;
+    }
+  }
+  const collection = editor.kind === "macro" ? "macros" : "mappings";
+  const values = [...state[collection]];
+  const index = values.findIndex(({ id }) => id === item.id);
+  if (index >= 0) values[index] = item;
+  else values.push(item);
+  const next = { ...state, [collection]: values };
+  try { configText(next); } catch (error) { editorError(error.message); return; }
+  state = next;
+  const label = editor.kind === "macro" ? "Macro" : "Mapping";
+  dialog.close();
+  saveState();
+  render();
+  workspace.querySelector(`[data-action="edit-${label === "Macro" ? "macro" : "rule"}"][data-id="${item.id}"]`)?.focus();
+  announce(`${label} saved`);
+});
+
+function handleEditorAction(action, node) {
+  const { scope, type, index } = node.dataset;
+  if (action === "finish-recording" || action === "cancel-recording") {
+    stopRecording(action === "finish-recording");
+    return;
+  }
+  if (action === "close-editor") {
+    stopRecording(false);
+    dialog.close();
+    return;
+  }
+  if (recording) stopRecording(false);
+  if (action === "record") startRecording(scope, node);
+  if (action === "add-key") addPicked(scope);
+  if (action === "add-step") {
+    const defaults = { text: { value: "" }, wait: { ms: 150 }, hold: { key: "", ms: 250 }, break: {}, macro: { id: "" } };
+    scopedSteps(scope).push({ type, ...defaults[type] });
+    renderEditor();
+    dialog.querySelector(`[data-scope="${scope}"][data-index="${scopedSteps(scope).length - 1}"][data-field]`)?.focus();
+  }
+  if (action.startsWith("step-")) {
+    const steps = scopedSteps(scope);
+    const position = Number(index);
+    if (action === "step-delete") steps.splice(position, 1);
+    else move(steps, position, action === "step-up" ? -1 : 1);
+    renderEditor();
+    dialog.querySelector(`[data-key-picker="${scope}"]`)?.focus();
+  }
+}
+dialog.addEventListener("click", (event) => {
+  const target = event.target.closest("[data-action]");
+  if (target) handleEditorAction(target.dataset.action, target);
+});
+
+function queueStaged() {
+  if (sim.staged.length) {
+    sim.trial.push({ type: "keys", keys: sim.staged, shape: sim.group });
+    sim.staged = [];
+  }
+}
+
+function queueKey(name) {
+  if (sim.group === "single") sim.trial.push(key(name));
+  else if (sim.staged.includes(name)) sim.staged = sim.staged.filter((entry) => entry !== name);
+  else sim.staged.push(name);
+}
+
+workspace.addEventListener("submit", (event) => {
+  if (event.target.id !== "sim-key-picker") return;
+  event.preventDefault();
+  const name = canonicalKey(document.querySelector("#sim-other-key").value.trim());
+  if (!isKey(name)) {
+    announce("Choose a known Keymapper key or enter a scan code.");
+    return;
+  }
+  queueKey(name);
+  render();
+  document.querySelector("#sim-other-key")?.focus();
+});
+
+function runTrial() {
+  queueStaged();
+  if (!sim.trial.length) {
+    announce("Queue or record keys for a trial.");
+    return;
+  }
+  sim.output = matchTrial(state.mappings, sim.trial).map(({ rule, step }) => rule
+    ? { title: rule.name, events: traceOutput(rule.output, state.macros, sim.virtual) }
+    : { title: "Pass-through", events: [{ phase: "Input", message: step.keys.join(" + "), highlights: step.keys }] });
+}
+
+function mutateRules(action, id) {
+  const index = state.mappings.findIndex((item) => item.id === id);
+  if (index < 0) return;
+  if (action === "edit-rule") {
+    openEditor("rule", state.mappings[index]);
+    return;
+  }
+  if (action === "delete-rule") {
+    if (!window.confirm(`Delete “${state.mappings[index].name}”?`)) return;
+    state.mappings.splice(index, 1);
+  } else if (action === "duplicate-rule") {
+    const duplicate = structuredClone(state.mappings[index]);
+    state.mappings.splice(index + 1, 0, { ...duplicate, id: uid(), name: `${duplicate.name} (copy)` });
+  } else move(state.mappings, index, action === "move-rule-up" ? -1 : 1);
+  saveState();
+  render();
+}
+
+function manualReference(name) {
+  const reference = new RegExp(`\\b${name}\\b`);
+  return state.mappings.some(({ input, output }) => [input, output].some((expr) => approximate(expr) && reference.test(expr.raw)));
+}
+
+function deleteMacro(id) {
+  const macro = state.macros.find((item) => item.id === id);
+  if (!macro) return;
+  const visualReference = state.mappings.some(({ output }) => !approximate(output) && output.steps.some((step) => step.type === "macro" && step.id === id));
+  if (visualReference || manualReference(macro.name)) {
+    announce("This macro is referenced by a mapping. Replace or remove that reference first.");
+    return;
+  }
+  if (!window.confirm(`Delete “${macro.name}”?`)) return;
+  state.macros = state.macros.filter((item) => item.id !== id);
+  saveState();
+  render();
+}
+
+workspace.addEventListener("click", (event) => {
+  const node = event.target.closest("[data-action]");
+  if (!node) return;
+  const { action, id, index, key: name } = node.dataset;
+  if (action === "finish-recording" || action === "cancel-recording") {
+    stopRecording(action === "finish-recording");
+    return;
+  }
+  if (recording) stopRecording(false);
+  if (action === "add-rule") openEditor("rule");
+  if (["edit-rule", "delete-rule", "duplicate-rule", "move-rule-up", "move-rule-down"].includes(action)) mutateRules(action, id);
+  if (action === "add-macro") openEditor("macro");
+  if (action === "edit-macro") openEditor("macro", state.macros.find((macro) => macro.id === id));
+  if (action === "delete-macro") deleteMacro(id);
+  if (action === "record-trial") startRecording("sim", node);
+  if (["sim-key", "queue-group", "clear-trial", "run-trial"].includes(action)) {
+    if (action === "sim-key") queueKey(name);
+    if (action === "queue-group") queueStaged();
+    if (action === "clear-trial") {
+      sim.trial = [];
+      sim.staged = [];
+      sim.output = [];
+      sim.virtual.clear();
+    }
+    if (action === "run-trial") runTrial();
+    render();
+    workspace.querySelector(name ? `[data-key="${CSS.escape(name)}"]` : `[data-action="${action}"]`)?.focus();
+  }
+  if (action === "copy-command") copy(commandText(ctl.operations, ctl.shell));
+  if (["ctl-add", "ctl-delete", "ctl-up", "ctl-down"].includes(action)) {
+    if (action === "ctl-add") ctl.operations.push({ flag: "--input", value: "" });
+    else if (action === "ctl-delete") ctl.operations.splice(Number(index), 1);
+    else move(ctl.operations, Number(index), action === "ctl-up" ? -1 : 1);
+    render();
+    if (action === "ctl-add") workspace.querySelector(`[data-ctl-flag="${ctl.operations.length - 1}"]`)?.focus();
+  }
+  if (action === "apply-info") openEditor("rule", null, name);
+});
+
+workspace.addEventListener("change", ({ target }) => {
+  if (target.id === "sim-group") {
+    stopRecording(false);
+    queueStaged();
+    sim.group = target.value;
+    render();
+    document.querySelector("#sim-group").focus();
+  }
+  if (target.id === "shell") {
+    ctl.shell = target.value;
+    commandStatus();
+  }
+  if (target.hasAttribute("data-ctl-flag")) {
+    const index = Number(target.dataset.ctlFlag);
+    ctl.operations[index] = { flag: target.value, value: "" };
+    render();
+    workspace.querySelector(`[data-ctl-flag="${index}"]`).focus();
+  }
+});
+
+workspace.addEventListener("input", ({ target }) => {
+  if (target.id === "key-info") {
+    ctl.pasted = target.value;
+    updateInfo();
+  }
+  if (target.hasAttribute("data-ctl-value")) {
+    ctl.operations[Number(target.dataset.ctlValue)].value = target.value;
+    commandStatus();
+  }
+});
+
+render();

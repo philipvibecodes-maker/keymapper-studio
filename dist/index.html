@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Build, preview, and test Keymapper configurations in your browser.">
+  <title>Keymapper Studio</title>
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand"><span class="brand-icon" aria-hidden="true">⌘</span><span>Keymapper <strong>Studio</strong></span></div>
+    <div class="header-actions"><span class="version">Keymapper 5.8.1</span><button id="download" class="button primary"><span aria-hidden="true">↓</span> Download config</button></div>
+  </header>
+  <div class="frame">
+    <aside class="sidebar">
+      <nav id="navigation" aria-label="Workspace">
+        <button data-view="mappings"><span aria-hidden="true">⇄</span> Mappings</button>
+        <button data-view="macros"><span aria-hidden="true">≡</span> Macros</button>
+        <button data-view="simulator"><span aria-hidden="true">⌨</span> Simulator</button>
+        <button data-view="ctl"><span aria-hidden="true">›_</span> keymapperctl</button>
+      </nav>
+      <div class="sidebar-foot"><span class="dot"></span> <span id="save-status">Saved on this device</span><a href="https://github.com/houmain/keymapper/blob/5.8.1/README.md" target="_blank" rel="noopener">Keymapper docs ↗</a></div>
+    </aside>
+    <main>
+      <div id="workspace"></div>
+      <section class="panel preview" aria-labelledby="config-title">
+        <header class="panel-header"><div><p class="eyebrow">CONFIG PREVIEW</p><h2 id="config-title">keymapper.conf</h2></div><button id="copy-config" class="button">Copy config</button></header>
+        <pre id="config-preview" tabindex="0"></pre>
+        <p id="config-error" class="error" role="status" hidden></p>
+      </section>
+    </main>
+  </div>
+  <p id="announcement" role="status" class="toast" hidden></p>
+  <dialog id="editor"></dialog>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -1,0 +1,14 @@
+{
+  "name": "keymapper-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node server.mjs",
+    "test:e2e": "playwright test",
+    "test:live": "playwright test --config playwright.live.config.js"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.0"
+  }
+}

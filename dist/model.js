@@ -26,7 +26,33 @@ export const labels = {
 };
 export const canonicalKey = (name) => /^(Key[A-Z]|Digit[0-9])$/.test(name) ? name.at(-1) : name;
 const keySet = new Set(keys);
-export const isKey = (name) => keySet.has(canonicalKey(name)) || /^(0x[0-9a-fA-F]{1,4}|[0-9]{1,5})$/.test(name) && Number(name) <= 65535;
+
+// Linux scan codes for the keys displayed on the keyboard, in row order.
+const displayScanCodes = [
+  0x01, 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40, 0x41, 0x42, 0x43, 0x44, 0x57, 0x58, 0x6f,
+  0x29, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
+  0x0f, 0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x2b,
+  0x3a, 0x1e, 0x1f, 0x20, 0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x1c,
+  0x2a, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x67,
+  0x1d, 0x7d, 0x38, 0x39, 0x64, 0x7e, 0x61, 0x69, 0x6c, 0x6a,
+];
+const visibleKeys = keyboard.flat();
+const scanNames = new Map(displayScanCodes.map((code, index) => [code, visibleKeys[index]]));
+
+function scanCode(name) {
+  if (!/^(?:0x[0-9a-f]{1,4}|[0-9]{2,5})$/i.test(name)) return null;
+  // The native parser detects the base, including octal after a leading zero.
+  if (/^0[0-9]/.test(name) && /[89]/.test(name)) return null;
+  const code = /^0[0-9]/.test(name) ? Number.parseInt(name, 8) : Number(name);
+  return code > 0 && code < 0xf000 ? code : null;
+}
+
+export const isKey = (name) => keySet.has(canonicalKey(name)) || scanCode(name) !== null;
+
+export function displayKey(name) {
+  const code = scanCode(name);
+  return scanNames.get(code) ?? (code === null ? canonicalKey(name) : `0x${code.toString(16)}`);
+}
 export const eventKey = (event) => {
   const code = event.code || event.key;
   const name = canonicalKey(code);
@@ -140,30 +166,19 @@ export function configWithRuleNames(state) {
 
 export const configText = (state) => configWithRuleNames(state).text;
 
-function matchesKey(expected, actual) {
-  return expected === actual || modifiers.includes(expected) && [`${expected}Left`, `${expected}Right`].includes(actual);
+function triggerSignature(steps) {
+  return JSON.stringify(steps.map(({ keys, shape }) => {
+    const names = keys.map(displayKey);
+    if (names.length === 1) return ["key", names[0]];
+    if (shape === "held") return ["held", names.slice(0, -1).sort(), names.at(-1)];
+    return ["chord", names.sort()];
+  }));
 }
 
-function matchesStep(expected, actual) {
-  if (expected.keys.length !== actual.keys.length) return false;
-  const remaining = [...actual.keys];
-  let lastMatches = true;
-  if (expected.shape === "held" && expected.keys.length > 1) {
-    lastMatches = matchesKey(expected.keys.at(-1), remaining.pop());
-  }
-  return lastMatches && expected.keys.slice(0, remaining.length).every((name) => {
-    const index = remaining.findIndex((actualName) => matchesKey(name, actualName));
-    if (index < 0) return false;
-    remaining.splice(index, 1);
-    return true;
-  });
-}
-
-// This warning compares visual triggers in the editor. The simulator uses Keymapper's engine.
 export function earlierMatchingRule(mappings, steps) {
-  return mappings.find(({ input }) => !isManualExpression(input) && input.steps.length
-    && input.steps.length <= steps.length
-    && input.steps.every((step, index) => matchesStep(step, steps[index])));
+  // A shorter prefix can still take part in a later match while held.
+  const signature = triggerSignature(steps);
+  return mappings.find(({ input }) => !isManualExpression(input) && triggerSignature(input.steps) === signature);
 }
 
 export const ctlOptions = {

@@ -1,5 +1,5 @@
 import {
-  canonicalKey, commandText, configText, configWithRuleNames, ctlOptions, earlierMatchingRule, eventKey, expression, expressionText,
+  canonicalKey, commandText, configText, configWithRuleNames, ctlOptions, displayKey, earlierMatchingRule, eventKey, expression, expressionText,
   initialState, isKey, isManualExpression, key, keyboard, keys, labels, parseKeyInfo, stepText, uid,
 } from "./model.js";
 import { runKeymapper } from "./simulator.js";
@@ -69,12 +69,38 @@ function announce(message) {
   toastTimer = setTimeout(() => { notice.hidden = true; }, 4200);
 }
 
+function validateDraftSave(previous, draft) {
+  try {
+    configText(draft);
+  } catch (error) {
+    if (!["Choose valid Keymapper keys.", "Choose a valid key to hold."].includes(error.message)) throw error;
+    // A legacy scan code can be invalid without making other items impossible to edit.
+    // Only skip scan validation for a byte-for-byte unchanged legacy item.
+    const safeSteps = (steps) => steps.map((step) => {
+      if (step.type === "keys") return { ...step, keys: step.keys.map((name) => isKey(name) ? name : "Escape") };
+      if (step.type === "hold" && !isKey(step.key)) return { ...step, key: "Escape" };
+      return step;
+    });
+    const mapUnchanged = (collection, sanitize) => {
+      const old = new Map(previous[collection].map((item) => [item.id, JSON.stringify(item)]));
+      return draft[collection].map((item) => old.get(item.id) === JSON.stringify(item) ? sanitize(item) : item);
+    };
+    const safeExpression = (value) => isManualExpression(value) ? value : { ...value, steps: safeSteps(value.steps) };
+    configText({
+      ...draft,
+      macros: mapUnchanged("macros", (item) => ({ ...item, steps: safeSteps(item.steps) })),
+      mappings: mapUnchanged("mappings", (item) => ({ ...item, input: safeExpression(item.input), output: safeExpression(item.output) })),
+    });
+  }
+}
+
 async function updateDraft(edit) {
   if (!navigator.locks) throw new Error("This browser cannot safely save shared drafts.");
   await navigator.locks.request(storageKey, () => {
     const draft = readDraft();
+    const previous = structuredClone(draft);
     edit(draft);
-    configText(draft);
+    validateDraftSave(previous, draft);
     localStorage.setItem(storageKey, JSON.stringify(draft));
     state = draft;
   });
@@ -175,7 +201,7 @@ function mappingWarnings(index) {
   const earlier = state.mappings.slice(0, index);
   const first = earlierMatchingRule(earlier, current.steps);
   if (!first) return "";
-  return first.input.steps.length === current.steps.length ? "Earlier matching trigger" : "Shadowed by an earlier trigger";
+  return "Earlier matching trigger";
 }
 
 function mappingsView() {
@@ -272,7 +298,7 @@ function simulatorOptions() {
 }
 
 function simulatorView() {
-  const mapped = new Set(state.mappings.flatMap(({ input }) => isManualExpression(input) ? [] : input.steps.flatMap((step) => step.keys)));
+  const mapped = new Set(state.mappings.flatMap(({ input }) => isManualExpression(input) ? [] : input.steps.flatMap((step) => step.keys.map(displayKey))));
   const active = activeKeys();
   return heading(...sections.simulator)
     + `<section class="panel keyboard-panel">
@@ -414,7 +440,7 @@ function stepEditor(step, index, scope, total) {
   }
   if (step.type === "text") field = `<label>Text<textarea ${ref} data-field="value" rows="2">${html(step.value)}</textarea></label>`;
   if (step.type === "macro") field = `<label>Macro<select aria-label="Macro" ${ref} data-field="id">${option("", "Choose a macro", step.id)}${state.macros.map(({ id, name }) => option(id, name, step.id)).join("")}</select></label>`;
-  return `<li class="step-row"><span class="step-kind">${stepLabels[step.type]}</span><div class="step-fields">${field}</div><div class="row-actions">
+  return `<li class="step-row" tabindex="-1"><span class="step-kind">${stepLabels[step.type]}</span><div class="step-fields">${field}</div><div class="row-actions">
     ${iconButton("step-up", "Move step up", "↑", `${ref} ${index === 0 ? "disabled" : ""}`)}
     ${iconButton("step-down", "Move step down", "↓", `${ref} ${index === total - 1 ? "disabled" : ""}`)}
     ${iconButton("step-delete", "Remove step", "×", ref)}
@@ -741,7 +767,13 @@ function handleEditorAction(action, node) {
     if (action === "step-delete") steps.splice(position, 1);
     else move(steps, position, action === "step-up" ? -1 : 1);
     renderEditor();
-    dialog.querySelector(`[data-key-picker="${scope}"]`)?.focus();
+    if (action === "step-delete") {
+      dialog.querySelector(`[data-key-picker="${scope}"]`)?.focus();
+    } else {
+      const target = position + (action === "step-up" ? -1 : 1);
+      const control = dialog.querySelector(`[data-action="${action}"][data-scope="${scope}"][data-index="${target}"]`);
+      (control?.disabled ? control.closest(".step-row") : control)?.focus();
+    }
   }
 }
 dialog.addEventListener("click", (event) => {
@@ -834,6 +866,11 @@ async function mutateRules(action, id) {
       } else move(mappings, index, action === "move-rule-up" ? -1 : 1);
     });
     render();
+    if (action === "move-rule-up" || action === "move-rule-down") {
+      const row = workspace.querySelector(`.rule-name[data-id="${CSS.escape(id)}"]`);
+      const control = row?.closest(".rule-row")?.querySelector(`[data-action="${action}"]:not(:disabled)`);
+      (control ?? row)?.focus();
+    }
   } catch (error) {
     announce(error.message);
   }
@@ -907,6 +944,11 @@ workspace.addEventListener("click", (event) => {
     else move(ctl.operations, Number(index), action === "ctl-up" ? -1 : 1);
     render();
     if (action === "ctl-add") workspace.querySelector(`[data-ctl-flag="${ctl.operations.length - 1}"]`)?.focus();
+    if (action === "ctl-up" || action === "ctl-down") {
+      const position = Number(index) + (action === "ctl-up" ? -1 : 1);
+      const control = workspace.querySelector(`[data-action="${action}"][data-index="${position}"]:not(:disabled)`);
+      (control ?? workspace.querySelector(`[data-ctl-flag="${position}"]`))?.focus();
+    }
   }
   if (action === "apply-info") openEditor("rule", null, name);
 });

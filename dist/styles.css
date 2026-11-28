@@ -187,6 +187,7 @@ dialog form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-h
 .step-list { list-style: none; margin: 0; padding: 0; }
 .step-list:empty { display: none; }
 .step-row { display: grid; grid-template-columns: 80px minmax(0, 1fr) auto; align-items: center; gap: 8px; padding: 6px; background: #1d2636; border: 1px solid var(--line); }
+.step-row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .step-row + .step-row { border-top: 0; }
 .step-row:first-child { border-radius: 6px 6px 0 0; }
 .step-row:last-child { border-radius: 0 0 6px 6px; }
@@ -234,9 +235,10 @@ dialog form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-h
 .sim-settings { display: grid; gap: 10px; padding: 0 18px 14px; }
 .sim-settings > label:first-child { justify-self: start; }
 .context-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr)); gap: 10px; }
-.sim-config-select { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.sim-config-select { position: relative; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .sim-config-select label { display: flex; align-items: center; }
-.sim-config-select .hint p { left: 0; right: auto; }
+.sim-config-select .hint { position: static; }
+.sim-config-select .hint p { inset-inline-end: 0; top: calc(100% + 5px); }
 .sim-config-select input { width: 16px; min-height: 16px; }
 #sim-config { font-family: var(--mono); }
 .trial-tools { display: flex; flex-wrap: wrap; gap: 10px; padding: 0 18px 10px; }

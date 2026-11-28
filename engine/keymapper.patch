@@ -1,0 +1,280 @@
+diff --git a/src/client/unix/StringTyperImpl.cpp b/src/client/unix/StringTyperImpl.cpp
+index b3d791f..668ba60 100644
+--- a/src/client/unix/StringTyperImpl.cpp
++++ b/src/client/unix/StringTyperImpl.cpp
+@@ -4,6 +4,7 @@
+ #include <algorithm>
+ #include <codecvt>
+ #include <locale>
++#include <stdexcept>
+ 
+ #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+ #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+@@ -38,12 +39,12 @@ MakeStringTyperImpl make_string_typer_generic;
+ 
+ std::u32string utf8_to_utf32(std::string_view utf8_string) {
+   auto utf8to32 = std::wstring_convert<std::codecvt_utf8<char32_t>, char32_t>();
+-  return utf8to32.from_bytes(utf8_string.begin(), utf8_string.end());
++  return utf8to32.from_bytes(utf8_string.data(), utf8_string.data() + utf8_string.size());
+ }
+ 
+ std::string utf16_to_utf8(std::u16string_view utf16_string) {
+   auto utf8to16 = std::wstring_convert<std::codecvt_utf8_utf16<char16_t>, char16_t>();
+-  return utf8to16.to_bytes(utf16_string.begin(), utf16_string.end());
++  return utf8to16.to_bytes(utf16_string.data(), utf16_string.data() + utf16_string.size());
+ }
+ 
+ std::u32string utf16_to_utf32(std::u16string_view utf16_string) {
+@@ -64,6 +65,9 @@ void StringTyperImpl::type(std::string_view string, const AddKey& add_key) const
+ #if defined(__linux__)
+       hex_type_unicode_linux(character, add_key);
+       continue;
++#elif defined(__EMSCRIPTEN__)
++      throw std::runtime_error("The selected layout cannot type Unicode code point " +
++        std::to_string(static_cast<unsigned>(character)));
+ #else
+       it = m_dictionary.find('?');
+ #endif
+diff --git a/src/common/Duration.h b/src/common/Duration.h
+index d3b0700..e3efb29 100644
+--- a/src/common/Duration.h
++++ b/src/common/Duration.h
+@@ -3,6 +3,12 @@
+ #include <chrono>
+ 
+ using Duration = std::chrono::duration<double>;
++#if defined(__EMSCRIPTEN__)
++struct Clock : std::chrono::steady_clock {
++  static time_point now() noexcept;
++};
++#else
+ using Clock = std::chrono::steady_clock;
++#endif
+ 
+ struct timeval to_timeval(const Duration& duration);
+diff --git a/src/common/expand_path.h b/src/common/expand_path.h
+index 584a44d..074e442 100644
+--- a/src/common/expand_path.h
++++ b/src/common/expand_path.h
+@@ -2,7 +2,13 @@
+ 
+ #include <string>
+ 
+-#if !defined(_WIN32)
++#if defined(__EMSCRIPTEN__)
++#include <stdexcept>
++
++inline std::string expand_path(std::string) {
++  throw std::runtime_error("Filesystem paths are unavailable in browser simulation");
++}
++#elif !defined(_WIN32)
+ 
+ #include <wordexp.h>
+ 
+diff --git a/src/config/Config.h b/src/config/Config.h
+index c0a9de5..1a13a90 100644
+--- a/src/config/Config.h
++++ b/src/config/Config.h
+@@ -9,6 +9,9 @@ struct Config {
+     KeySequence input;
+     // positive for direct-, negative for command output
+     int output_index;
++#if defined(__EMSCRIPTEN__)
++    int source_line{};
++#endif
+   };
+ 
+   struct CommandOutput {
+diff --git a/src/config/ParseConfig.cpp b/src/config/ParseConfig.cpp
+index 6798bd6..d6da1fa 100644
+--- a/src/config/ParseConfig.cpp
++++ b/src/config/ParseConfig.cpp
+@@ -14,7 +14,7 @@
+ #include <utility>
+ #include <charconv>
+ 
+-#if defined(__linux__)
++#if defined(__linux__) || defined(__EMSCRIPTEN__)
+ const char* current_system = "Linux";
+ #elif defined(_WIN32)
+ const char* current_system = "Windows";
+@@ -1088,6 +1088,9 @@ void ParseConfig::add_command(KeySequence input, std::string name) {
+     command = &m_commands.back();
+   }
+   context.inputs.push_back({ std::move(input), command->index });
++#if defined(__EMSCRIPTEN__)
++  context.inputs.back().source_line = m_line_no;
++#endif
+ }
+ 
+ void ParseConfig::add_mapping(KeySequence input, KeySequence output) {
+@@ -1098,6 +1101,9 @@ void ParseConfig::add_mapping(KeySequence input, KeySequence output) {
+     static_cast<int>(context.outputs.size())
+   });
+   context.outputs.push_back(std::move(output));
++#if defined(__EMSCRIPTEN__)
++  context.inputs.back().source_line = m_line_no;
++#endif
+ }
+ 
+ void ParseConfig::add_mapping(const std::string& name, KeySequence output) {
+diff --git a/src/runtime/Key.h b/src/runtime/Key.h
+index ea3268c..814f412 100644
+--- a/src/runtime/Key.h
++++ b/src/runtime/Key.h
+@@ -8,7 +8,7 @@
+ enum class Key : uint16_t {
+   none               = 0,
+ 
+-#if defined(__linux__) || defined(_WIN32) || defined(__FreeBSD__)
++#if defined(__linux__) || defined(_WIN32) || defined(__FreeBSD__) || defined(__EMSCRIPTEN__)
+   Escape             = 0x0001,
+   Digit1             = 0x0002,
+   Digit2             = 0x0003,
+@@ -96,7 +96,7 @@ enum class Key : uint16_t {
+   F12                = 0x0058,
+ #endif // defined(__linux__) || defined(_WIN32) || defined(__FreeBSD__)
+ 
+-#if defined(__linux__) || defined(__FreeBSD__)
++#if defined(__linux__) || defined(__FreeBSD__) || defined(__EMSCRIPTEN__)
+   NumLock            = 0x0045,
+   IntlRo             = 0x0059,
+   Convert            = 0x005C,
+diff --git a/src/runtime/Stage.cpp b/src/runtime/Stage.cpp
+index 0656c58..5d4fe95 100644
+--- a/src/runtime/Stage.cpp
++++ b/src/runtime/Stage.cpp
+@@ -1,6 +1,11 @@
+ 
+ #include "Stage.h"
+ #include "Timeout.h"
++#include "common/Duration.h"
++#if defined(__EMSCRIPTEN__)
++void browser_match(int line, bool suppressed);
++void browser_forward(Key key);
++#endif
+ #include <cassert>
+ #include <algorithm>
+ #include <array>
+@@ -287,8 +292,12 @@ void Stage::on_context_active_event(const KeyEvent& event, int context_index) {
+     });
+   if (it != inputs.end()) {
+     if (event.state == KeyState::Down) {
+-      if (auto output = find_output(context, it->output_index))
++      if (auto output = find_output(context, it->output_index)) {
++#if defined(__EMSCRIPTEN__)
++        browser_match(it->source_line, output->empty());
++#endif
+         apply_output(*output, event, context_index);
++      }
+     }
+     else {
+       continue_output_on_release(event, context_index);
+@@ -429,14 +438,20 @@ auto Stage::match_input(bool first_iteration, bool matched_are_optional,
+         matched_are_optional, &m_any_key_matches, &input_timeout_event);
+ 
+       if (accept_might_match && result == MatchResult::might_match)
+-        return { MatchResult::might_match, nullptr, &input, context_index, input_timeout_event };
++        return { MatchResult::might_match, nullptr, &input, context_index, input_timeout_event, 0 };
+ 
+       if (result == MatchResult::match)
+-        if (auto output = find_output(context, context_input.output_index))
+-          return { MatchResult::match, output, &input, context_index, {} };
++        if (auto output = find_output(context, context_input.output_index)) {
++#if defined(__EMSCRIPTEN__)
++          const auto line = context_input.source_line;
++#else
++          const auto line = 0;
++#endif
++          return { MatchResult::match, output, &input, context_index, {}, line };
++        }
+     }
+   }
+-  return { MatchResult::no_match, nullptr, nullptr, 0, {} };
++  return { MatchResult::no_match, nullptr, nullptr, 0, {}, 0 };
+ }
+ 
+ bool Stage::is_physically_pressed(Key key) const {
+@@ -556,7 +571,7 @@ void Stage::apply_input(const KeyEvent event, int device_index) {
+     // find first mapping which matches or might match sequence
+     auto sequence = ConstKeySequenceRange(m_sequence);
+ 
+-    auto [result, output, trigger, context_index, input_timeout_event] = match_input(
++    auto [result, output, trigger, context_index, input_timeout_event, source_line] = match_input(
+       true, matched_are_optional, sequence, device_index, is_key_up_event);
+ 
+     // initially try to find a match also including all already matched events
+@@ -584,7 +599,7 @@ void Stage::apply_input(const KeyEvent event, int device_index) {
+         if (!has_non_optional(sequence))
+           break;
+ 
+-        std::tie(result, output, trigger, context_index, input_timeout_event) = 
++        std::tie(result, output, trigger, context_index, input_timeout_event, source_line) =
+           match_input(false, true, sequence, device_index, is_key_up_event);
+         if (result == MatchResult::match) {
+           matched_start_only = true;
+@@ -666,6 +681,9 @@ void Stage::apply_input(const KeyEvent event, int device_index) {
+           trigger = event;
+       }
+ 
++#if defined(__EMSCRIPTEN__)
++      browser_match(source_line, output->empty());
++#endif
+       apply_output(*output, trigger, context_index);
+ 
+       finish_sequence(sequence);
+@@ -817,6 +835,9 @@ void Stage::forward_from_sequence() {
+         KeyEvent{ event.key, KeyState::Up });
+       if (up != end(m_sequence)) {
+         // erase Down when Up is following
++#if defined(__EMSCRIPTEN__)
++        browser_forward(event.key);
++#endif
+         update_output(event, event.key);
+         m_sequence.erase(it);
+         return;
+@@ -824,8 +845,12 @@ void Stage::forward_from_sequence() {
+       else if (event.state == KeyState::Down) {
+         // no Up yet, convert to DownMatched
+         // suppress forwarding when a timeout already matched
+-        if (!m_current_timeout || !m_current_timeout->matched_output)
++        if (!m_current_timeout || !m_current_timeout->matched_output) {
++#if defined(__EMSCRIPTEN__)
++          browser_forward(event.key);
++#endif
+           update_output(event, event.key);
++        }
+         event.state = KeyState::DownMatched;
+         return;
+       }
+@@ -1022,7 +1047,6 @@ KeyEvent Stage::update_history_timing() {
+     return make_history_timeout_event(*timeout);
+ 
+   // generate timing using wall clock
+-  using Clock = std::chrono::steady_clock;
+   auto& last_event_time = std::get<Clock::time_point>(m_history_timing_state);
+   const auto now = Clock::now();
+   const auto time_elapsed = (now - last_event_time);
+diff --git a/src/runtime/Stage.h b/src/runtime/Stage.h
+index 8439688..3cf508c 100644
+--- a/src/runtime/Stage.h
++++ b/src/runtime/Stage.h
+@@ -22,6 +22,9 @@ public:
+     KeySequence input;
+     // positive for direct-, negative for command output
+     int output_index{ };
++#if defined(__EMSCRIPTEN__)
++    int source_line{};
++#endif
+   };
+ 
+   struct CommandOutput {
+@@ -62,7 +65,7 @@ public:
+   bool should_exit() const;
+ 
+ private:
+-  using MatchInputResult = std::tuple<MatchResult, const KeySequence*, Trigger, int, KeyEvent>;
++  using MatchInputResult = std::tuple<MatchResult, const KeySequence*, Trigger, int, KeyEvent, int>;
+ 
+   void advance_exit_sequence(const KeyEvent& event);
+   const KeySequence* find_output(const Context& context, int output_index) const;

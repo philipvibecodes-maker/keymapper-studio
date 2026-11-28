@@ -1,6 +1,12 @@
 # Keymapper Studio
 
-A browser-local GUI for generating [Keymapper 5.8.1](https://github.com/houmain/keymapper/blob/5.8.1/README.md) configurations. Build and record mappings, compose reusable macros, preview supported rules in the simulator, and download `keymapper.conf`. The command builder generates commands to run in a local terminal.
+A browser-local GUI for generating [Keymapper 5.8.1](https://github.com/houmain/keymapper/blob/5.8.1/README.md) configurations. Build and record mappings, compose reusable macros, simulate key events, and download `keymapper.conf`. Run commands from the command builder in a local terminal.
+
+## Simulator
+
+The Studio runs Keymapper’s parser, matching engine, and event scheduler in a WebAssembly worker. It uses Linux key codes, a simulated clock, and a fresh configuration for each trial. Use the generated config or paste one into the simulator's temporary config editor. Set simulated window and device attributes under **Simulation settings**.
+
+The simulator converts text using direct key combinations from the US English, UK English, or German layouts. Characters that require dead keys, compose sequences, or a different layout produce a diagnostic. It previews terminal actions and does not access local configuration includes.
 
 ## Develop and test
 
@@ -11,7 +17,13 @@ pnpm run dev
 pnpm run test:e2e
 ```
 
-The site is served directly from `dist/`. Browser drafts are kept in local storage. The simulator uses complete key trials and covers visual rules and macros. Use Keymapper to verify advanced expressions, OS-specific keys, timing, and physical-device behavior.
+The site serves the assets in `dist/`. Browser drafts are stored locally. The browser tests cover the editor and the WebAssembly simulator.
+
+## Build the browser engine
+
+Activate Emscripten SDK 4.0.20 in the shell and run `pnpm run build:engine`. The build uses the pinned Keymapper 5.8.1 commit and applies the browser port in `engine/keymapper.patch`. Set `KEYMAPPER_SOURCE` to an existing Git checkout with that commit to build offline. The checked-in layout tables came from xkeyboard-config 2.46. `python3 engine/generate-layouts.py` regenerates them on Linux with libxkbcommon and the layout data installed.
+
+The site’s engine source download contains the patched upstream sources, the browser integration, and the build scripts. This distribution uses GNU GPL v3. Layout-data attribution is included in `engine/XKB-COPYRIGHT`.
 
 ## Live Linux verification
 

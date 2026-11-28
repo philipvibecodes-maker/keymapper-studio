@@ -6,9 +6,11 @@
   "scripts": {
     "dev": "node server.mjs",
     "test:e2e": "playwright test",
-    "test:live": "playwright test --config playwright.live.config.js"
+    "test:live": "playwright test --config playwright.live.config.js",
+    "build:engine": "bash engine/build.sh"
   },
   "devDependencies": {
     "@playwright/test": "1.65.0"
-  }
+  },
+  "license": "GPL-3.0-only"
 }

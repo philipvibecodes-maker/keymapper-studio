@@ -6,6 +6,12 @@ const files = new Map([
   ["/styles.css", ["styles.css", "text/css"]],
   ["/model.js", ["model.js", "text/javascript"]],
   ["/app.js", ["app.js", "text/javascript"]],
+  ["/simulator.js", ["simulator.js", "text/javascript"]],
+  ["/engine/worker.js", ["engine/worker.js", "text/javascript"]],
+  ["/engine/keymapper.mjs", ["engine/keymapper.mjs", "text/javascript"]],
+  ["/engine/keymapper.wasm", ["engine/keymapper.wasm", "application/wasm"]],
+  ["/engine/LICENSE.txt", ["engine/LICENSE.txt", "text/plain"]],
+  ["/engine/source.tar.gz", ["engine/source.tar.gz", "application/gzip"]],
 ]);
 createServer(async (request, response) => {
   const file = files.get(new URL(request.url, "http://localhost").pathname);
@@ -15,7 +21,11 @@ createServer(async (request, response) => {
   }
   try {
     const body = await readFile(new URL(`./dist/${file[0]}`, import.meta.url));
-    response.writeHead(200, { "Content-Type": `${file[1]}; charset=utf-8` }).end(body);
+    const headers = {
+      "Content-Type": file[1],
+      "Content-Security-Policy": "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; style-src 'self'",
+    };
+    response.writeHead(200, headers).end(body);
   } catch {
     response.writeHead(500).end();
   }

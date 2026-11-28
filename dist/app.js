@@ -1,7 +1,8 @@
 import {
-  approximate, canonicalKey, commandText, configText, ctlOptions, eventKey, expression, expressionText,
-  initialState, isKey, key, keyboard, keys, labels, matchTrial, parseKeyInfo, stepText, traceOutput, uid,
+  canonicalKey, commandText, configText, configWithRuleNames, ctlOptions, earlierMatchingRule, eventKey, expression, expressionText,
+  initialState, isKey, isManualExpression, key, keyboard, keys, labels, parseKeyInfo, stepText, uid,
 } from "./model.js";
+import { runKeymapper } from "./simulator.js";
 
 const workspace = document.querySelector("#workspace");
 const dialog = document.querySelector("#editor");
@@ -13,7 +14,11 @@ const sections = {
   ctl: ["keymapperctl", "Build commands to run in a local terminal with Keymapper running."],
 };
 const ctl = { shell: "bash", operations: [{ flag: "--next-key-info", value: "" }], pasted: "" };
-const sim = { trial: [], staged: [], group: "single", output: [], virtual: new Set() };
+const sim = {
+  trial: [], staged: [], group: "single", hold: 35, pause: 250, layout: "us", optionsOpen: false,
+  context: { title: "", windowClass: "", path: "", device: "", deviceId: "" }, customConfig: null,
+  output: null, ruleNames: {}, error: "", running: false, revision: 0,
+};
 const storageStatus = document.querySelector("#save-status");
 let state;
 try {
@@ -36,7 +41,9 @@ const heading = (title, subtitle, actions = "") => `<header class="page-head"><d
 const iconButton = (action, label, icon, attrs = "") => button(action, `<span aria-hidden="true">${icon}</span>`, `aria-label="${label}" title="${label}" ${attrs}`, "icon");
 const titleRow = (title, subtitle, action = "") => `<header class="panel-header"><div><h2>${title}</h2>${subtitle ? `<p>${subtitle}</p>` : ""}</div>${action}</header>`;
 const stepLabels = { keys: "Keys", wait: "Delay", hold: "Hold key", text: "Type text", break: "On release", macro: "Run macro" };
-const keyboardList = `<datalist id="key-options">${keys.map((name) => option(name, name)).join("")}</datalist>`;
+const keyOptions = (list) => `<datalist id="key-options">${list.map((name) => option(name, name)).join("")}</datalist>`;
+const keyboardList = keyOptions(keys);
+const simKeyboardList = keyOptions(keys.filter((name) => !name.startsWith("Virtual")));
 
 function announce(message) {
   const notice = document.querySelector("#announcement");
@@ -54,8 +61,7 @@ function saveState() {
     storageStatus.textContent = "Browser storage unavailable";
     announce("Browser storage is unavailable. Download your config to keep it.");
   }
-  sim.output = [];
-  sim.virtual.clear();
+  invalidateTrial();
 }
 
 function preview() {
@@ -117,16 +123,16 @@ function stepSummary(step) {
 }
 
 function expressionSummary(expr) {
-  return approximate(expr)
+  return isManualExpression(expr)
     ? `<code class="raw-chip">${html(expr.raw || "Suppress")}</code>`
     : expr.steps.map(stepSummary).join('<span class="sequence-gap">›</span>') || '<span class="muted">Suppress</span>';
 }
 
 function mappingWarnings(index) {
   const current = state.mappings[index].input;
-  if (approximate(current)) return "Advanced trigger";
+  if (isManualExpression(current)) return "Advanced trigger";
   const earlier = state.mappings.slice(0, index);
-  const first = matchTrial(earlier, current.steps)[0]?.rule;
+  const first = earlierMatchingRule(earlier, current.steps);
   if (!first) return "";
   return first.input.steps.length === current.steps.length ? "Earlier matching trigger" : "Shadowed by an earlier trigger";
 }
@@ -158,7 +164,7 @@ function mappingsView() {
 function macrosView() {
   const cards = state.macros.map((macro) => {
     const count = macro.steps.length;
-    const uses = state.mappings.filter(({ output }) => !approximate(output) && output.steps.some((step) => step.type === "macro" && step.id === macro.id)).length;
+    const uses = state.mappings.filter(({ output }) => !isManualExpression(output) && output.steps.some((step) => step.type === "macro" && step.id === macro.id)).length;
     return `<article class="panel macro-card">${titleRow(html(macro.name), `${count} ${count === 1 ? "step" : "steps"} · Used in ${uses} ${uses === 1 ? "mapping" : "mappings"}`, button("edit-macro", "Edit macro", `data-id="${macro.id}"`))}
       <div class="macro-chain keys">${macro.steps.map(stepSummary).join('<span class="sequence-gap">›</span>')}</div>
       <footer>${button("delete-macro", "Delete", `data-id="${macro.id}"`, "quiet")}</footer></article>`;
@@ -168,38 +174,108 @@ function macrosView() {
 }
 
 function simBar() {
-  const trial = sim.trial.map(stepSummary).join('<span class="sequence-gap">›</span>');
+  const trial = sim.trial.map((step) => step.type === "recording"
+    ? `<span class="chip">Recorded · ${step.events.length} events</span>`
+    : stepSummary(step)).join('<span class="sequence-gap">›</span>');
   return `${trial || '<span class="muted">No keys queued</span>'}
     ${sim.staged.length ? `<span class="muted">Grouping</span> ${sim.staged.map(kbd).join("")}` : ""}`;
 }
 
 const highlightedKey = (names, name) => names.has(name) || names.has(name.replace(/Left$|Right$/, ""));
+
+function activeKeys() {
+  return new Set((sim.output ?? []).filter(({ type }) => type === "down" || type === "wheel").map(({ detail }) => canonicalKey(detail)));
+}
+
+function traceLabel({ type, detail, value }) {
+  if (type === "match" || type === "suppress") {
+    const name = sim.ruleNames[value] ?? (value > 0 ? `Config line ${value}` : "Mapping");
+    return type === "match" ? name : `${name} · Output suppressed`;
+  }
+  const labels = {
+    forward: `Pass-through · ${detail}`, down: `↓ ${detail}`, up: `↑ ${detail}`,
+    wheel: detail, wait: `Wait ${value} ms`, virtual: `${detail} ${value ? "on" : "off"}`,
+    action: `Action (preview only) · ${detail}`,
+  };
+  return labels[type] ?? detail;
+}
+
+function traceContent() {
+  if (sim.running) return '<p class="empty" role="status">Running Keymapper…</p>';
+  if (sim.error) return `<p class="empty error" role="alert">${html(sim.error)}</p>`;
+  if (sim.output === null) return '<p class="empty">Run a trial to see the matching rules and their output.</p>';
+  if (!sim.output.length) return '<p class="empty">The engine produced no output events for this trial.</p>';
+  return `<ol class="wasm-trace">${sim.output.map((event) => `
+    <li class="trace-${html(event.type)}"><time>${event.time} ms</time><span class="chip">${html(event.phase)}</span>
+      <span>${html(traceLabel(event))}</span></li>`).join("")}</ol>`;
+}
+
+function simulatorOptions() {
+  const fields = [
+    ["title", "Window title"], ["windowClass", "Window class"], ["path", "Process path"],
+    ["device", "Device name"], ["deviceId", "Device ID"],
+  ];
+  return `<details class="panel simulator-options" id="sim-options" ${sim.optionsOpen ? "open" : ""}>
+    <summary>Simulation settings</summary>
+    <div class="sim-settings">
+      <label>Text layout<select id="sim-layout" aria-label="Text layout">${option("us", "US English", sim.layout)}${option("uk", "UK English", sim.layout)}${option("de", "German", sim.layout)}</select></label>
+      <p class="muted">Linux key codes. The selected layout converts text to key events. Characters that need a dead-key or compose sequence raise a diagnostic.</p>
+      <div class="context-fields">${fields.map(([id, label]) => `<label>${label}<input data-sim-context="${id}" maxlength="500" value="${html(sim.context[id])}"></label>`).join("")}</div>
+      <div class="sim-config-select">
+        <label><input type="checkbox" id="sim-custom" ${sim.customConfig === null ? "" : "checked"}> Use custom config for this trial</label>
+        ${info("About custom config", "Paste a full config to try contexts, stages, or other advanced features. The trial leaves your project and its download as they are. Local file includes are unavailable, and shell actions appear in the trace.")}
+      </div>
+      ${sim.customConfig === null ? "" : `<label>Trial configuration<textarea id="sim-config" rows="7" maxlength="65536" spellcheck="false">${html(sim.customConfig)}</textarea></label>`}
+    </div>
+  </details>`;
+}
+
 function simulatorView() {
-  const mapped = new Set(state.mappings.flatMap(({ input }) => approximate(input) ? [] : input.steps.flatMap((step) => step.keys)));
-  const active = new Set(sim.output.flatMap(({ events }) => events.flatMap(({ highlights }) => highlights ?? [])));
+  const mapped = new Set(state.mappings.flatMap(({ input }) => isManualExpression(input) ? [] : input.steps.flatMap((step) => step.keys)));
+  const active = activeKeys();
   return heading(...sections.simulator)
     + `<section class="panel keyboard-panel">
-      ${titleRow("Keyboard", "Select keys below or record a trial with your keyboard.", info("About simulation coverage", "The simulator previews complete trials for visual rules and macros. Keymapper handles live timing and advanced expressions. Run an exported config in Keymapper to verify those details."))}
-      <div class="keyboard-scroll"><div class="keyboard">${keyboard.map((row) => `<div class="keyboard-row">${row.map((name) => `<button type="button" class="keyboard-key ${highlightedKey(mapped, name) ? "mapped" : ""} ${highlightedKey(active, name) ? "output-key" : ""} ${sim.staged.includes(name) ? "staged" : ""}" data-action="sim-key" data-key="${html(name)}" aria-label="Add ${html(name)} to trial" title="${html(name)}" ${name === "Space" ? 'data-wide="space"' : name.length > 5 && !name.startsWith("Arrow") ? 'data-wide="yes"' : ""}>${html(labels[name] ?? name)}</button>`).join("")}</div>`).join("")}</div></div>
-      <div class="keyboard-legend"><span><i class="legend-input"></i> Mapped trigger</span><span><i class="legend-output"></i> Simulated output</span></div>
+      ${titleRow("Keyboard", "Queue keys below or record a timed trial with your keyboard.", info("About simulation coverage", "Runs the Keymapper 5.8.1 engine for Linux in your browser. Choose a text layout and supply simulated window or device values under Simulation settings."))}
+      <div class="keyboard-scroll"><div class="keyboard">${keyboard.map((row) => `<div class="keyboard-row">${row.map((name) => `<button type="button" class="keyboard-key ${highlightedKey(mapped, name) && sim.customConfig === null ? "mapped" : ""} ${highlightedKey(active, name) ? "output-key" : ""} ${sim.staged.includes(name) ? "staged" : ""}" data-action="sim-key" data-key="${html(name)}" aria-label="Add ${html(name)} to trial" title="${html(name)}" ${name === "Space" ? 'data-wide="space"' : name.length > 5 && !name.startsWith("Arrow") ? 'data-wide="yes"' : ""}>${html(labels[name] ?? name)}</button>`).join("")}</div>`).join("")}</div></div>
+      <div class="keyboard-legend"><span><i class="legend-input"></i> Visual mapping trigger</span><span><i class="legend-output"></i> Simulated output</span></div>
       <div class="trial-controls">
         <label>Keyboard entry<select id="sim-group">${option("single", "Individual keys", sim.group)}${option("chord", "Group as chord", sim.group)}${option("held", "Hold then press", sim.group)}</select></label>
-        ${button("queue-group", "Queue group", `${sim.staged.length ? "" : "disabled"}`)}
+        <label>Key hold (ms)<input id="sim-hold" type="number" required min="1" max="30000" value="${sim.hold}"></label>
+        ${button("queue-group", "Queue group", sim.staged.length ? "" : "disabled")}
         ${button("record-trial", "Record trial", 'id="record-trial"')}
       </div>
-      <form id="sim-key-picker" class="trial-controls">
-        <label>Other key<input id="sim-other-key" list="key-options" autocomplete="off" placeholder="e.g. F13"></label>
-        <button class="button" type="submit">Queue key</button>
-        ${keyboardList}
-      </form>
-      <div class="trial-readout"><div class="keys" id="trial-keys" aria-live="polite">${simBar()}</div><div class="actions">${button("clear-trial", "Clear", "", "quiet")}${button("run-trial", "Run simulation", "", "primary")}</div></div>
+      <div class="trial-tools">
+        <form id="sim-key-picker" class="trial-controls">
+          <label>Other key<input id="sim-other-key" list="key-options" autocomplete="off" placeholder="e.g. F13"></label>
+          <button class="button" type="submit">Queue key</button>
+          ${simKeyboardList}
+        </form>
+        <form id="sim-pause-picker" class="trial-controls">
+          <label>Pause (ms)<input id="sim-pause" type="number" required min="1" max="30000" value="${sim.pause}"></label>
+          <button class="button" type="submit">Queue pause</button>
+        </form>
+      </div>
+      <div class="trial-readout"><div class="keys" id="trial-keys" aria-live="polite">${simBar()}</div><div class="actions">${button("clear-trial", "Clear", "", "quiet")}${button("run-trial", "Run simulation", sim.running ? "disabled" : "", "primary")}</div></div>
     </section>
+    ${simulatorOptions()}
     <section class="panel trace">
-      ${titleRow("Event trace", "Preview for visual rules and macros.", sim.virtual.size ? `<span class="chip">${html([...sim.virtual].join(", "))} on</span>` : "")}
-      ${state.mappings.some(({ input, output }) => approximate(input) || approximate(output)) ? '<p class="callout">This config contains advanced expressions. An advanced trigger may change the result in Keymapper.</p>' : ""}
-      ${sim.output.length ? `<ol class="event-list">${sim.output.map(({ title, events }) => `<li><strong>${html(title)}</strong>
-        <ul>${events.map(({ phase, elapsed, message }) => `<li><span class="chip">${html(phase)}</span><span>${elapsed === undefined ? "" : `<small>${elapsed} ms</small> `}${html(message)}</span></li>`).join("")}</ul></li>`).join("")}</ol>` : '<p class="empty">Run a trial to see the mapping and its output events.</p>'}
+      ${titleRow("Event trace", "Keymapper 5.8.1 · WebAssembly", '<a class="engine-source" href="./engine/source.tar.gz" download>Engine source (GPLv3)</a>')}
+      <div id="trace-content">${traceContent()}</div>
     </section>`;
+}
+
+function refreshTrace() {
+  if (view !== "simulator") return;
+  document.querySelector("#trace-content").innerHTML = traceContent();
+  document.querySelector('[data-action="run-trial"]').disabled = sim.running;
+  const keys = activeKeys();
+  workspace.querySelectorAll(".keyboard-key").forEach((node) => node.classList.toggle("output-key", highlightedKey(keys, node.dataset.key)));
+}
+
+function invalidateTrial() {
+  sim.revision++;
+  sim.output = null;
+  sim.error = "";
 }
 
 function commandStatus() {
@@ -396,7 +472,20 @@ function addPicked(scope) {
   dialog.querySelector(`[data-key-picker="${scope}"]`).focus();
 }
 
+function captureEvent(capture, name, down) {
+  if (capture.scope !== "sim") return;
+  const now = performance.now();
+  capture.origin ??= now;
+  capture.events.push({ key: name, down, time: Math.round(now - capture.origin) });
+}
+
+function releaseCaptured(capture, name) {
+  if (capture.down.delete(name)) captureEvent(capture, name, false);
+}
+
 function captureStep(capture, name) {
+  if (capture.down.has(name)) return;
+  captureEvent(capture, name, true);
   if (!capture.down.size) capture.steps.push(key(name));
   else if (!capture.steps.at(-1).keys.includes(name)) {
     capture.steps.at(-1).keys.push(name);
@@ -429,9 +518,11 @@ function startRecording(scope, trigger) {
     captureStep(recording, name);
     updateRecording();
   });
-  pointer.addEventListener("pointerup", (event) => recording?.down.delete(mouseKeys[event.button]));
+  pointer.addEventListener("pointerup", (event) => {
+    if (recording) releaseCaptured(recording, mouseKeys[event.button]);
+  });
   pointer.addEventListener("lostpointercapture", () => {
-    for (const name of mouseKeys) recording?.down.delete(name);
+    if (recording) for (const name of mouseKeys) releaseCaptured(recording, name);
   });
   pointer.addEventListener("contextmenu", (event) => event.preventDefault());
   pointer.addEventListener("wheel", (event) => {
@@ -441,11 +532,11 @@ function startRecording(scope, trigger) {
       ? (event.deltaX > 0 ? "WheelRight" : "WheelLeft")
       : (event.deltaY > 0 ? "WheelDown" : "WheelUp");
     captureStep(recording, name);
-    recording.down.delete(name);
+    releaseCaptured(recording, name);
     updateRecording();
   }, { passive: false });
   trigger.parentElement.insertAdjacentElement("afterend", bar);
-  recording = { scope, trigger, bar, steps: [], down: new Set() };
+  recording = { scope, trigger, bar, steps: [], down: new Set(), events: [] };
   updateRecording();
   bar.focus();
 }
@@ -457,7 +548,10 @@ function stopRecording(apply) {
   capture.bar.remove();
   if (apply && capture.steps.length) {
     if (capture.scope === "sim") {
-      sim.trial.push(...capture.steps);
+      queueStaged();
+      for (const name of [...capture.down].reverse()) releaseCaptured(capture, name);
+      sim.trial.push({ type: "recording", events: capture.events });
+      invalidateTrial();
       render();
       document.querySelector("#record-trial")?.focus();
     } else {
@@ -482,7 +576,7 @@ window.addEventListener("keydown", (event) => {
   updateRecording();
 }, true);
 window.addEventListener("keyup", (event) => {
-  if (recording) recording.down.delete(eventKey(event));
+  if (recording) releaseCaptured(recording, eventKey(event));
 }, true);
 window.addEventListener("blur", () => {
   if (!recording) return;
@@ -589,39 +683,65 @@ dialog.addEventListener("click", (event) => {
 
 function queueStaged() {
   if (sim.staged.length) {
-    sim.trial.push({ type: "keys", keys: sim.staged, shape: sim.group });
+    sim.trial.push({ type: "keys", keys: sim.staged, shape: sim.group, ms: sim.hold });
     sim.staged = [];
   }
 }
 
 function queueKey(name) {
-  if (sim.group === "single") sim.trial.push(key(name));
+  if (!document.querySelector("#sim-hold").reportValidity()) return false;
+  if (sim.group === "single") sim.trial.push({ ...key(name), ms: sim.hold });
   else if (sim.staged.includes(name)) sim.staged = sim.staged.filter((entry) => entry !== name);
   else sim.staged.push(name);
+  invalidateTrial();
+  return true;
 }
 
 workspace.addEventListener("submit", (event) => {
+  if (event.target.id === "sim-pause-picker") {
+    event.preventDefault();
+    queueStaged();
+    sim.trial.push({ type: "wait", ms: sim.pause });
+    invalidateTrial();
+    render();
+    document.querySelector("#sim-pause")?.focus();
+  }
   if (event.target.id !== "sim-key-picker") return;
   event.preventDefault();
   const name = canonicalKey(document.querySelector("#sim-other-key").value.trim());
-  if (!isKey(name)) {
-    announce("Choose a known Keymapper key or enter a scan code.");
+  if (!isKey(name) || /^Virtual/.test(name)) {
+    announce("Choose a physical key name or enter a scan code.");
     return;
   }
-  queueKey(name);
+  if (!queueKey(name)) return;
   render();
   document.querySelector("#sim-other-key")?.focus();
 });
 
-function runTrial() {
+async function runTrial() {
+  if (sim.running) return;
   queueStaged();
-  if (!sim.trial.length) {
+  if (!sim.trial.some((step) => step.type !== "wait")) {
     announce("Queue or record keys for a trial.");
     return;
   }
-  sim.output = matchTrial(state.mappings, sim.trial).map(({ rule, step }) => rule
-    ? { title: rule.name, events: traceOutput(rule.output, state.macros, sim.virtual) }
-    : { title: "Pass-through", events: [{ phase: "Input", message: step.keys.join(" + "), highlights: step.keys }] });
+  invalidateTrial();
+  const revision = sim.revision;
+  sim.running = true;
+  try {
+    const { text, ruleNames } = sim.customConfig === null
+      ? configWithRuleNames(state) : { text: sim.customConfig, ruleNames: {} };
+    const output = await runKeymapper(text, sim.layout, { ...sim.context }, sim.trial);
+    if (revision === sim.revision) {
+      sim.ruleNames = ruleNames;
+      sim.output = output;
+    }
+  } catch (error) {
+    if (revision === sim.revision) sim.error = error.message;
+  } finally {
+    sim.running = false;
+    refreshTrace();
+  }
 }
 
 function mutateRules(action, id) {
@@ -644,13 +764,13 @@ function mutateRules(action, id) {
 
 function manualReference(name) {
   const reference = new RegExp(`\\b${name}\\b`);
-  return state.mappings.some(({ input, output }) => [input, output].some((expr) => approximate(expr) && reference.test(expr.raw)));
+  return state.mappings.some(({ input, output }) => [input, output].some((expr) => isManualExpression(expr) && reference.test(expr.raw)));
 }
 
 function deleteMacro(id) {
   const macro = state.macros.find((item) => item.id === id);
   if (!macro) return;
-  const visualReference = state.mappings.some(({ output }) => !approximate(output) && output.steps.some((step) => step.type === "macro" && step.id === id));
+  const visualReference = state.mappings.some(({ output }) => !isManualExpression(output) && output.steps.some((step) => step.type === "macro" && step.id === id));
   if (visualReference || manualReference(macro.name)) {
     announce("This macro is referenced by a mapping. Replace or remove that reference first.");
     return;
@@ -677,13 +797,16 @@ workspace.addEventListener("click", (event) => {
   if (action === "delete-macro") deleteMacro(id);
   if (action === "record-trial") startRecording("sim", node);
   if (["sim-key", "queue-group", "clear-trial", "run-trial"].includes(action)) {
-    if (action === "sim-key") queueKey(name);
-    if (action === "queue-group") queueStaged();
+    if (action === "sim-key" && !queueKey(name)) return;
+    if (action === "queue-group") {
+      if (!document.querySelector("#sim-hold").reportValidity()) return;
+      queueStaged();
+      invalidateTrial();
+    }
     if (action === "clear-trial") {
       sim.trial = [];
       sim.staged = [];
-      sim.output = [];
-      sim.virtual.clear();
+      invalidateTrial();
     }
     if (action === "run-trial") runTrial();
     render();
@@ -708,6 +831,17 @@ workspace.addEventListener("change", ({ target }) => {
     render();
     document.querySelector("#sim-group").focus();
   }
+  if (target.id === "sim-layout") {
+    sim.layout = target.value;
+    invalidateTrial();
+    refreshTrace();
+  }
+  if (target.id === "sim-custom") {
+    sim.customConfig = target.checked ? configText(state) : null;
+    invalidateTrial();
+    render();
+    document.querySelector("#sim-custom")?.focus();
+  }
   if (target.id === "shell") {
     ctl.shell = target.value;
     commandStatus();
@@ -720,7 +854,23 @@ workspace.addEventListener("change", ({ target }) => {
   }
 });
 
+workspace.addEventListener("toggle", ({ target }) => {
+  if (target.id === "sim-options" && target.isConnected) sim.optionsOpen = target.open;
+}, true);
+
 workspace.addEventListener("input", ({ target }) => {
+  if (target.id === "sim-hold" && target.validity.valid && target.value) sim.hold = Number(target.value);
+  if (target.id === "sim-pause" && target.validity.valid && target.value) sim.pause = Number(target.value);
+  if (target.id === "sim-config") {
+    sim.customConfig = target.value;
+    invalidateTrial();
+    refreshTrace();
+  }
+  if (target.dataset.simContext) {
+    sim.context[target.dataset.simContext] = target.value;
+    invalidateTrial();
+    refreshTrace();
+  }
   if (target.id === "key-info") {
     ctl.pasted = target.value;
     updateInfo();

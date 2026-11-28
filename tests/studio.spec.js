@@ -50,7 +50,11 @@ test("supports picker and manual entry on both sides and discards canceled recor
   await saveMapping(page);
   await expect(page.locator("#config-preview")).toContainText("F15{!200ms} >> ^Escape");
   await page.getByRole("button", { name: "Simulator" }).click();
-  await expect(page.getByText("An advanced trigger may change", { exact: false })).toBeVisible();
+  await page.getByLabel("Other key").fill("F15");
+  await page.getByRole("button", { name: "Queue key" }).click();
+  await page.getByRole("button", { name: "Run simulation" }).click();
+  await expect(page.locator(".trace")).toContainText("Manual mapping");
+  await expect(page.locator(".trace")).toContainText("↓ Escape");
 });
 
 test("creates and reorders macro steps, then propagates a rename to a mapping", async ({ page }) => {

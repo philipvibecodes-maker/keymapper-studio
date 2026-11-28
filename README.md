@@ -2,6 +2,8 @@
 
 A browser-local GUI for generating [Keymapper 5.8.1](https://github.com/houmain/keymapper/blob/5.8.1/README.md) configurations. Build and record mappings, compose reusable macros, simulate key events, and download `keymapper.conf`. Run commands from the command builder in a local terminal. Type text uses quoted output expressions to preserve quotation marks and backslashes.
 
+Use **Import config** under Mappings to upload a UTF-8 configuration or paste its contents. Standalone mappings that Studio recognizes are editable in place. Comments, definitions, include directives, and other syntax remain in the exported source. **Restore previous draft** swaps the active draft with the backup saved on import.
+
 ## Simulator
 
 The Studio runs Keymapper’s parser, matching engine, and event scheduler in a WebAssembly worker. In the typing tester, press physical keys in the text field to see the text and keys Keymapper sends as you type. The selected layout determines the text. Tab moves focus. Queued trials use a fresh configuration and a simulated clock so you can replay exact timings. Use the generated config or paste one into the simulator's temporary config editor. Set simulated window and device attributes under **Simulation settings**.

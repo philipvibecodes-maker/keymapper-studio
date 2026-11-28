@@ -1,6 +1,6 @@
 import {
   canonicalKey, commandText, configText, configWithRuleNames, ctlOptions, displayKey, earlierMatchingRule, eventKey, expression, expressionText,
-  initialState, isKey, isManualExpression, key, keyboard, keyboardLabels, keys, keysInStep, labels, mediaLabels, parseKeyInfo, stepsFromRecording, stepText, uid,
+  initialState, importConfig, isKey, isManualExpression, key, keyboard, keyboardLabels, keys, keysInStep, labels, maxImportBytes, mediaLabels, parseKeyInfo, stepsFromRecording, stepText, uid,
 } from "./model.js";
 import { applyTesterOutput, openKeymapperTester, runKeymapper } from "./simulator.js";
 
@@ -104,8 +104,8 @@ async function updateDraft(edit) {
   await navigator.locks.request(storageKey, () => {
     const draft = readDraft();
     const previous = structuredClone(draft);
-    edit(draft);
-    validateDraftSave(previous, draft);
+    const validationBase = edit(draft) ?? previous;
+    validateDraftSave(validationBase, draft);
     localStorage.setItem(storageKey, JSON.stringify(draft));
     state = draft;
   });
@@ -187,6 +187,139 @@ document.querySelector("#download").onclick = () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 };
 
+const importDialog = document.querySelector("#config-import");
+const importFile = importDialog.querySelector("#import-file");
+const importText = importDialog.querySelector("#import-text");
+const importSummary = importDialog.querySelector("#import-summary");
+const importError = importDialog.querySelector("#import-error");
+const importButton = importDialog.querySelector('[type="submit"]');
+const restoreButton = importDialog.querySelector("#restore-draft");
+const loadSourceButton = importDialog.querySelector("#load-import-source");
+const importHelp = importSummary.textContent;
+let importCandidate;
+let importRevision = 0;
+let savingImport = false;
+
+function showImportError(message) {
+  importError.textContent = message;
+  importError.hidden = !message;
+}
+
+function reviewImport(text) {
+  importCandidate = null;
+  showImportError("");
+  importSummary.textContent = importHelp;
+  if (text.trim()) {
+    try {
+      importCandidate = importConfig(text);
+      const count = importCandidate.mappings.length;
+      importSummary.textContent = `${count} editable ${count === 1 ? "mapping" : "mappings"}. ${importHelp}`;
+    } catch (error) {
+      showImportError(error.message);
+    }
+  }
+  importButton.disabled = !importCandidate;
+}
+
+function openImport() {
+  importRevision++;
+  importFile.value = "";
+  importText.value = "";
+  restoreButton.hidden = !state.backup;
+  loadSourceButton.hidden = !state.source;
+  reviewImport("");
+  importDialog.showModal();
+}
+
+importText.addEventListener("input", () => {
+  importRevision++;
+  importFile.value = "";
+  reviewImport(importText.value);
+});
+
+importFile.addEventListener("change", async () => {
+  const file = importFile.files[0];
+  if (!file) return;
+  const revision = ++importRevision;
+  importButton.disabled = true;
+  importCandidate = null;
+  try {
+    if (file.size > maxImportBytes) throw new Error("Choose a config of 64 KiB or less.");
+    let text;
+    try {
+      text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(await file.arrayBuffer());
+    } catch {
+      throw new Error("Choose a UTF-8 Keymapper configuration.");
+    }
+    if (revision !== importRevision) return;
+    importText.value = text;
+    reviewImport(text);
+  } catch (error) {
+    if (revision !== importRevision) return;
+    reviewImport("");
+    importText.value = "";
+    showImportError(error.message);
+  }
+});
+
+loadSourceButton.addEventListener("click", () => {
+  importRevision++;
+  importFile.value = "";
+  const source = configText(state);
+  importText.value = source;
+  reviewImport(source);
+  importText.focus();
+});
+
+function swapDraft(draft, next) {
+  const { backup, ...current } = draft;
+  Object.assign(draft, { ...next, backup: current });
+  if (!next.source) delete draft.source;
+}
+
+async function finishImport(restore = false) {
+  if (savingImport || !restore && !importCandidate) return;
+  const next = importCandidate;
+  const backup = state.backup;
+  savingImport = true;
+  importButton.disabled = true;
+  restoreButton.disabled = true;
+  try {
+    await updateDraft((draft) => {
+      if (!restore) return swapDraft(draft, next);
+      if (!backup || JSON.stringify(draft.backup) !== JSON.stringify(backup))
+        throw new Error("The saved backup changed in another tab. Reopen Import config to review it.");
+      swapDraft(draft, backup);
+      return backup;
+    });
+    importDialog.close();
+    render();
+    workspace.querySelector('[data-action="import-config"]')?.focus();
+    announce(restore ? "Previous draft restored" : "Configuration imported");
+  } catch (error) {
+    showImportError(error.message);
+  } finally {
+    savingImport = false;
+    restoreButton.disabled = false;
+    importButton.disabled = !importCandidate;
+  }
+}
+
+importDialog.addEventListener("submit", (event) => {
+  event.preventDefault();
+  finishImport();
+});
+importDialog.addEventListener("cancel", (event) => {
+  if (savingImport) event.preventDefault();
+});
+importDialog.addEventListener("close", () => { importRevision++; });
+restoreButton.onclick = () => finishImport(true);
+for (const id of ["close-import", "cancel-import"]) {
+  importDialog.querySelector(`#${id}`).onclick = () => {
+    if (!savingImport) importDialog.close();
+  };
+}
+
 function stepSummary(step) {
   if (step.type === "keys") {
     const group = step.keys.map(kbd).join('<span class="plus">+</span>');
@@ -206,10 +339,25 @@ function expressionSummary(expr) {
     : expr.steps.map(stepSummary).join('<span class="sequence-gap">›</span>') || '<span class="muted">Suppress</span>';
 }
 
+function sourceGroup(draft, mapping) {
+  return mapping.sourceGroup ?? draft.source?.addGroup;
+}
+
+function addDraftMapping(draft, item) {
+  const group = draft.source?.addGroup;
+  const next = group === undefined ? -1 : draft.mappings.findIndex((rule) => sourceGroup(draft, rule) > group);
+  draft.mappings.splice(next < 0 ? draft.mappings.length : next, 0, item);
+}
+
+function canMoveRule(draft, index, delta) {
+  const neighbor = draft.mappings[index + delta];
+  return neighbor && sourceGroup(draft, draft.mappings[index]) === sourceGroup(draft, neighbor);
+}
+
 function mappingWarnings(index) {
   const current = state.mappings[index].input;
   if (isManualExpression(current)) return "Advanced trigger";
-  const earlier = state.mappings.slice(0, index);
+  const earlier = state.mappings.slice(0, index).filter((rule) => sourceGroup(state, rule) === sourceGroup(state, state.mappings[index]));
   const first = earlierMatchingRule(earlier, current.steps);
   if (!first) return "";
   return "Earlier matching trigger";
@@ -221,20 +369,24 @@ function mappingsView() {
     const ref = `data-id="${mapping.id}"`;
     const warning = mappingWarnings(index);
     return `<div class="rule-row">
-      <button class="rule-name" data-action="edit-rule" ${ref}><span>${html(mapping.name)}</span>${warning ? `<small class="warning">${warning}</small>` : ""}</button>
+      <button class="rule-name" data-action="edit-rule" ${ref}><span>${html(mapping.name)}</span>${mapping.sourceContext ? `<small class="rule-context">${html(mapping.sourceContext)}</small>` : ""}${warning ? `<small class="warning">${warning}</small>` : ""}</button>
       <div class="keys rule-input" aria-label="Input">${expressionSummary(mapping.input)}</div><span class="mapping-arrow" aria-hidden="true">→</span>
       <div class="keys rule-output" aria-label="Output">${expressionSummary(mapping.output)}</div>
       <div class="row-actions">
-        ${iconButton("move-rule-up", "Move mapping up", "↑", `${ref} ${index === 0 ? "disabled" : ""}`)}
-        ${iconButton("move-rule-down", "Move mapping down", "↓", `${ref} ${index === count - 1 ? "disabled" : ""}`)}
+        ${iconButton("move-rule-up", "Move mapping up", "↑", `${ref} ${canMoveRule(state, index, -1) ? "" : "disabled"}`)}
+        ${iconButton("move-rule-down", "Move mapping down", "↓", `${ref} ${canMoveRule(state, index, 1) ? "" : "disabled"}`)}
         ${iconButton("duplicate-rule", "Duplicate mapping", "⧉", ref)}
         ${iconButton("delete-rule", "Delete mapping", "×", ref)}
       </div>
     </div>`;
   };
-  return heading(...sections.mappings, button("add-rule", "<span aria-hidden='true'>＋</span> Add mapping", "", "primary"))
+  return heading(...sections.mappings, `<div class="actions mapping-actions">
+    ${button("import-config", "Import config")}
+    ${button("add-rule", "<span aria-hidden='true'>＋</span> Add mapping", "", "primary")}
+  </div>`)
     + `<section class="panel">
       ${titleRow("Mapping rules", `${count} ${count === 1 ? "rule" : "rules"} · First matching rule wins`, info("About mapping order", "Place specific chords and sequences above simpler triggers that share their first key. An earlier rule can consume the key before a later rule matches."))}
+      ${state.source?.preserved ? '<p class="import-notice muted">Advanced lines are kept in the config preview. Use Import config → Load current source to edit them.</p>' : ""}
       ${count ? `<div class="rules"><div class="rule-head" aria-hidden="true"><span>RULE</span><span>INPUT</span><span></span><span>OUTPUT</span><span></span></div>${state.mappings.map(row).join("")}</div>` : '<p class="empty">Add a mapping to connect a trigger to an output.</p>'}
     </section>`;
 }
@@ -942,12 +1094,16 @@ dialog.addEventListener("submit", async (event) => {
       const index = values.findIndex(({ id }) => id === item.id);
       if (asCopy) {
         item.id = uid();
+        delete item.sourceGroup;
+        delete item.sourceContext;
+        delete item.importedLine;
         if (isMacro) {
           const base = item.name;
           let number = 1;
           do item.name = `${base}_copy${number++}`; while (values.some(({ name }) => name === item.name));
         }
-        values.push(item);
+        if (isMacro) values.push(item);
+        else addDraftMapping(draft, item);
       } else if (form.exists) {
         if (index < 0 || JSON.stringify(values[index]) !== form.original)
           throw new DraftConflict("This item changed in another tab. Save your edits as a copy to keep both versions.");
@@ -955,7 +1111,8 @@ dialog.addEventListener("submit", async (event) => {
         if (isMacro && previous.name !== item.name && manualReference(draft, previous.name))
           throw new Error("Update manual expressions that reference the old name before renaming this macro.");
         values[index] = item;
-      } else values.push(item);
+      } else if (isMacro) values.push(item);
+      else addDraftMapping(draft, item);
     });
     dialog.close();
     render();
@@ -1095,7 +1252,8 @@ async function mutateRules(action, id) {
   const original = JSON.stringify(rule);
   if (action === "delete-rule" && !window.confirm(`Delete “${rule.name}”?`)) return;
   try {
-    await updateDraft(({ mappings }) => {
+    await updateDraft((draft) => {
+      const { mappings } = draft;
       const index = mappings.findIndex((item) => item.id === id);
       if (index < 0) throw new DraftConflict("This mapping was removed in another tab.");
       if (action === "delete-rule") {
@@ -1104,7 +1262,10 @@ async function mutateRules(action, id) {
       } else if (action === "duplicate-rule") {
         const duplicate = structuredClone(mappings[index]);
         mappings.splice(index + 1, 0, { ...duplicate, id: uid(), name: `${duplicate.name} (copy)` });
-      } else move(mappings, index, action === "move-rule-up" ? -1 : 1);
+      } else {
+        const delta = action === "move-rule-up" ? -1 : 1;
+        if (canMoveRule(draft, index, delta)) move(mappings, index, delta);
+      }
     });
     render();
     if (action === "move-rule-up" || action === "move-rule-down") {
@@ -1119,7 +1280,8 @@ async function mutateRules(action, id) {
 
 function manualReference(draft, name) {
   const reference = new RegExp(`\\b${name}\\b`);
-  return draft.mappings.some(({ input, output }) => [input, output].some((expr) => isManualExpression(expr) && reference.test(expr.raw)));
+  return draft.source?.parts.some((part) => typeof part === "string" && reference.test(part))
+    || draft.mappings.some(({ input, output }) => [input, output].some((expr) => isManualExpression(expr) && reference.test(expr.raw)));
 }
 
 function macroReferenced(draft, macro) {
@@ -1156,6 +1318,7 @@ workspace.addEventListener("click", (event) => {
     return;
   }
   if (recording) stopRecording(false);
+  if (action === "import-config") openImport();
   if (action === "add-rule") openEditor("rule");
   if (["edit-rule", "delete-rule", "duplicate-rule", "move-rule-up", "move-rule-down"].includes(action)) mutateRules(action, id);
   if (action === "add-macro") openEditor("macro");

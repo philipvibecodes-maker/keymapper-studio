@@ -33,6 +33,28 @@
   </div>
   <p id="announcement" role="status" class="toast" hidden></p>
   <dialog id="editor"></dialog>
+  <dialog id="config-import" aria-labelledby="import-title">
+    <form id="import-form">
+      <header class="dialog-heading"><h2 id="import-title">Import config</h2>
+        <button type="button" class="button icon" id="close-import" aria-label="Close import">×</button>
+      </header>
+      <div class="dialog-body">
+        <p>Choose a Keymapper config file or paste its contents. Importing replaces the active draft and keeps one backup.</p>
+        <label>Configuration file<input id="import-file" type="file" accept=".conf,.txt,text/plain"></label>
+        <label>Configuration text<textarea id="import-text" rows="9" spellcheck="false" placeholder="CapsLock >> Escape"></textarea></label>
+        <div class="actions import-tools">
+          <button type="button" class="button" id="load-import-source" hidden>Load current source</button>
+          <button type="button" class="button" id="restore-draft" hidden>Restore previous draft</button>
+        </div>
+        <p id="import-summary" class="muted" role="status">Supported mappings open in the editor. Comments, contexts, and other syntax stay in the config. Included files are still resolved locally by Keymapper.</p>
+        <p id="import-error" class="error" role="alert" hidden></p>
+      </div>
+      <footer class="dialog-footer">
+        <button type="button" class="button" id="cancel-import">Cancel</button>
+        <button type="submit" class="button primary" disabled>Import config</button>
+      </footer>
+    </form>
+  </dialog>
   <script type="module" src="./app.js"></script>
 </body>
 </html>

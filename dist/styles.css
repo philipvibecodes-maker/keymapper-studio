@@ -364,3 +364,18 @@ dialog form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-h
   .key-picker { grid-template-columns: minmax(0, 1fr) auto; }
   .key-picker label:first-child { grid-column: 1 / -1; }
 }
+
+.mapping-actions, .import-tools { flex-wrap: wrap; }
+#import-text { font-family: var(--mono); }
+#import-file::file-selector-button {
+  margin-inline-end: 8px;
+  border: 1px solid #465671;
+  border-radius: 4px;
+  padding: 3px 7px;
+  background: var(--surface-strong);
+  color: var(--text);
+}
+.import-tools:has(> button:not([hidden])) { margin-bottom: 2px; }
+.import-tools:not(:has(> button:not([hidden]))) { display: none; }
+.import-notice { padding: 0 19px 12px; }
+.rule-context { color: var(--muted); font-weight: 450; overflow-wrap: anywhere; }

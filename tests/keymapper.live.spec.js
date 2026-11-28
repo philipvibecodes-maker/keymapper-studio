@@ -1,5 +1,5 @@
 import { execFile, spawn } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -141,6 +141,17 @@ test("Keymapper 5.8.1 loads the downloaded config and sends real Linux keyboard 
     for (const value of ['a"b', "a'b", String.raw`a\nb`, "--ab", "a\nb"]) {
       literalCases.push([value, await command(page, "--type", value)]);
     }
+
+    const originalConfig = await readFile(exportPath);
+    await page.getByRole("button", { name: "Mappings", exact: true }).click();
+    await page.getByRole("button", { name: "Import config", exact: true }).click();
+    const importer = page.getByRole("dialog", { name: "Import config" });
+    await importer.getByLabel("Configuration file").setInputFiles(exportPath);
+    await importer.getByRole("button", { name: "Import config", exact: true }).click();
+    await expect(importer).toBeHidden();
+    await getConfig(page, exportPath);
+    expect(await readFile(exportPath)).toEqual(originalConfig);
+    await run("keymapper", ["--no-tray", "--no-notify", "--check", "-c", wrapperPath]);
 
     await admin("/usr/bin/systemctl", "start", "keymapperd.service");
     daemonStarted = true;

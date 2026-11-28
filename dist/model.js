@@ -196,7 +196,12 @@ export function commandText(operations, shell) {
   return ["keymapperctl", ...operations.flatMap(({ flag, value }) => {
     const label = ctlOptions[flag];
     if (!label) return [flag];
-    if (flag !== "--type" && !value.trim()) throw new Error(`Enter ${label.toLowerCase()}.`);
+    // --type wraps the text in double quotes internally and expands commands on Windows.
+    // Send the same quoted literals used by the macro editor through the output parser.
+    if (flag === "--type") return ["--output", quote(value ? textExpression(value, new Set()) : '""')];
+    if (flag === "--notify" && value.startsWith("$(") && value.endsWith(")"))
+      throw new Error("Keymapper interprets this notification as a Windows command. Enter literal notification text.");
+    if (!value.trim()) throw new Error(`Enter ${label.toLowerCase()}.`);
     if (value.startsWith("--")) throw new Error("Arguments must not begin with two hyphens.");
     if (flag === "--wait" || flag === "--timeout") {
       if (!/^\d+$/.test(value) || Number(value) > 2147483647) throw new Error("Enter a nonnegative millisecond value up to 2147483647.");

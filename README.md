@@ -1,6 +1,6 @@
 # Keymapper Studio
 
-A browser-local GUI for generating [Keymapper 5.8.1](https://github.com/houmain/keymapper/blob/5.8.1/README.md) configurations. Build and record mappings, compose reusable macros, simulate key events, and download `keymapper.conf`. Run commands from the command builder in a local terminal.
+A browser-local GUI for generating [Keymapper 5.8.1](https://github.com/houmain/keymapper/blob/5.8.1/README.md) configurations. Build and record mappings, compose reusable macros, simulate key events, and download `keymapper.conf`. Run commands from the command builder in a local terminal. Type text uses quoted output expressions to preserve quotation marks and backslashes.
 
 ## Simulator
 

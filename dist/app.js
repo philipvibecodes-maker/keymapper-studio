@@ -292,7 +292,8 @@ function simulatorOptions() {
         <label><input type="checkbox" id="sim-custom" ${sim.useCustomConfig ? "checked" : ""}> Use custom config for this trial</label>
         ${info("About custom config", "Paste a full config to try contexts, stages, or other advanced features. The trial leaves your project and its download as they are. Local file includes are unavailable, and shell actions appear in the trace.")}
       </div>
-      ${!sim.useCustomConfig ? "" : `<label>Trial configuration<textarea id="sim-config" rows="7" spellcheck="false" aria-describedby="sim-config-limit">${html(sim.customConfig)}</textarea></label><p id="sim-config-limit" class="error" role="status" ${sim.customConfig.length > 65536 ? "" : "hidden"}>Shorten the trial configuration to 65,536 characters or fewer. Your full text is still here.</p>`}
+      ${!sim.useCustomConfig ? "" : `<label>Trial configuration<textarea id="sim-config" rows="7" spellcheck="false" aria-describedby="sim-config-limit">
+${html(sim.customConfig)}</textarea></label><p id="sim-config-limit" class="error" role="status" ${sim.customConfig.length > 65536 ? "" : "hidden"}>Shorten the trial configuration to 65,536 characters or fewer. Your full text is still here.</p>`}
     </div>
   </details>`;
 }
@@ -378,12 +379,14 @@ function ctlView() {
   });
   return heading(...sections.ctl)
     + `<section class="panel command-panel">
-      ${titleRow("Command builder", "Operations run in the order shown.", info("Command builder help", "Inject input sends keys through your mappings. Inject output goes straight to the focused app. PowerShell commands target PowerShell 7.3 or newer with Standard native argument passing."))}
+      ${titleRow("Command builder", "Operations run in the order shown.", info("Command builder help", "Inject input sends keys through your mappings. Inject output goes straight to the focused app. Type text quotes the literal text as a Keymapper output expression. PowerShell commands target PowerShell 7.3 or newer with Standard native argument passing."))}
       <div class="ctl-content"><label>Shell<select id="shell">${option("bash", "Bash", ctl.shell)}${option("powershell", "PowerShell 7.3+", ctl.shell)}</select></label>
       <div class="ctl-operations">
       ${ctl.operations.map(({ flag, value }, index) => `<div class="ctl-row">
         <label>Operation<select aria-label="Operation" data-ctl-flag="${index}">${commands.map(([flagValue, label]) => option(flagValue, label, flag)).join("")}</select></label>
-        ${ctlOptions[flag] ? `<label>${ctlOptions[flag]}<input data-ctl-value="${index}" value="${html(value)}"></label>` : '<span></span>'}
+        ${flag === "--type" ? `<label>Text to type<textarea data-ctl-value="${index}" rows="2">
+${html(value)}</textarea></label>`
+          : ctlOptions[flag] ? `<label>${ctlOptions[flag]}<input data-ctl-value="${index}" value="${html(value)}"></label>` : '<span></span>'}
         <div class="row-actions">
           ${iconButton("ctl-up", "Move operation up", "↑", `data-index="${index}" ${index === 0 ? "disabled" : ""}`)}
           ${iconButton("ctl-down", "Move operation down", "↓", `data-index="${index}" ${index === ctl.operations.length - 1 ? "disabled" : ""}`)}

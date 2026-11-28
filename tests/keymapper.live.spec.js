@@ -24,7 +24,8 @@ const admin = (...args) => run("systemd-run", ["--user", "--wait", "--pipe", "--
 
 async function command(page, flag, argument) {
   await page.getByLabel("Operation", { exact: true }).selectOption(flag);
-  await page.getByLabel(flag === "--input" ? "Input expression" : "Config file path").fill(argument);
+  const labels = { "--input": "Input expression", "--type": "Text to type", "--set-config": "Config file path" };
+  await page.getByLabel(labels[flag]).fill(argument);
   return page.locator("#command-preview").textContent();
 }
 
@@ -108,6 +109,10 @@ test("Keymapper 5.8.1 loads the downloaded config and sends real Linux keyboard 
     await page.getByRole("button", { name: "keymapperctl" }).click();
     const loadCommand = await command(page, "--set-config", wrapperPath);
     for (const entry of cases) entry.push(await command(page, "--input", entry[0]));
+    const literalCases = [];
+    for (const value of ['a"b', "a'b", String.raw`a\nb`, "--ab", "a\nb"]) {
+      literalCases.push([value, await command(page, "--type", value)]);
+    }
 
     await admin("/usr/bin/systemctl", "start", "keymapperd.service");
     daemonStarted = true;
@@ -164,6 +169,25 @@ test("Keymapper 5.8.1 loads the downloaded config and sends real Linux keyboard 
         expect(batch.map(({ code, value }) => [code, value])).toEqual([[64, 1], [64, 0], [18, 1], [18, 0], [44, 1], [44, 0]]);
       }
       process.stdout.write(`${trigger} → ${output.length ? output.join(", ") : "suppressed"} (Linux key codes)\n`);
+    }
+
+    // The NUC test session uses a US layout. Decode the emitted physical keys,
+    // including Shift, to distinguish a double quote from an apostrophe.
+    const us = { 30: "aA", 48: "bB", 40: "'\"", 43: "\\|", 49: "nN", 12: "-_", 28: "\n\n" };
+    for (const [value, literalCommand] of literalCases) {
+      const start = events.length;
+      const withTimeout = literalCommand.replace("keymapperctl ", "keymapperctl --timeout 1200 ");
+      await runCtl("bash", ["-c", withTimeout + " --output Z"]);
+      await expect.poll(() => events.slice(start).some(({ code, value }) => code === 44 && value === 0)).toBe(true);
+      let shift = false;
+      let typed = "";
+      for (const event of events.slice(start)) {
+        if (event.code === 44) break;
+        if (event.code === 42 || event.code === 54) shift = event.value !== 0;
+        else if (event.value === 1) typed += us[event.code]?.[Number(shift)] ?? "?";
+      }
+      expect(typed).toBe(value);
+      process.stdout.write(`Typed literally: ${JSON.stringify(value)}\n`);
     }
   } finally {
     if (client) {

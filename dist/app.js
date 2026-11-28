@@ -809,6 +809,7 @@ function expressionEditor(expr, scope) {
 function renderEditor() {
   const macro = editor.kind === "macro";
   const item = editor.value;
+  dialog.classList.toggle("mapping-editor", !macro);
   dialog.innerHTML = `<form id="editor-form">
     <header class="dialog-heading"><h2 id="dialog-title">${editor.exists ? "Edit" : "New"} ${macro ? "macro" : "mapping"}</h2>
       ${iconButton("close-editor", "Close editor", "×")}
@@ -816,7 +817,7 @@ function renderEditor() {
     <div class="dialog-body">
       <label>${macro ? "Macro name" : "Mapping name"}<input id="editor-name" value="${html(item.name)}" placeholder="${macro ? "mySequence" : "Use default name"}" autocomplete="off"></label>
       ${macro ? `<section class="edit-section"><header><h3>Macro steps</h3>${info("About macro names", "Use a lowercase first letter, then letters, numbers, or underscores. Refer to the macro by name in your config.")}</header>${stepsEditor(item.steps, "macro")}</section>`
-        : expressionEditor(item.input, "input") + expressionEditor(item.output, "output")}
+        : `<div class="mapping-editor-columns">${expressionEditor(item.input, "input")}${expressionEditor(item.output, "output")}</div>`}
       <p id="editor-error" class="error" role="status" hidden></p>
       ${keyboardList}
     </div>
@@ -1310,8 +1311,8 @@ async function deleteMacro(id) {
 }
 
 workspace.addEventListener("click", (event) => {
-  const node = event.target.closest("[data-action]");
-  if (!node) return;
+  const node = event.target.closest("[data-action]") ?? event.target.closest(".rule-row")?.querySelector(".rule-name");
+  if (!node || node.disabled) return;
   const { action, id, index, key: name } = node.dataset;
   if (action === "finish-recording" || action === "cancel-recording") {
     stopRecording(action === "finish-recording");
@@ -1320,6 +1321,7 @@ workspace.addEventListener("click", (event) => {
   if (recording) stopRecording(false);
   if (action === "import-config") openImport();
   if (action === "add-rule") openEditor("rule");
+  if (action === "edit-rule") node.focus();
   if (["edit-rule", "delete-rule", "duplicate-rule", "move-rule-up", "move-rule-down"].includes(action)) mutateRules(action, id);
   if (action === "add-macro") openEditor("macro");
   if (action === "edit-macro") openEditor("macro", state.macros.find((macro) => macro.id === id));

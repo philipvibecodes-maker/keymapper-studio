@@ -35,14 +35,14 @@ export const eventKey = (event) => {
 
 export const expression = (steps) => ({ mode: "visual", steps, raw: "" });
 export function initialState() {
-  const macro = { id: uid(), name: "signoff", steps: [key("Enter"), { type: "text", value: "Thanks!" }] };
+  const macro = { id: "preset-signoff", name: "signoff", steps: [key("Enter"), { type: "text", value: "Thanks!" }] };
   return {
     version: 1,
     macros: [macro],
     mappings: [
-      { id: uid(), name: "Escape on Caps Lock", input: expression([key("CapsLock")]), output: expression([key("Escape")]) },
-      { id: uid(), name: "Quick save", input: expression([{ type: "keys", keys: ["Control", "K"], shape: "held" }]), output: expression([{ type: "keys", keys: ["Control", "S"], shape: "held" }]) },
-      { id: uid(), name: "Insert sign-off", input: expression([key("F8")]), output: expression([{ type: "macro", id: macro.id }]) },
+      { id: "preset-caps-escape", name: "Escape on Caps Lock", input: expression([key("CapsLock")]), output: expression([key("Escape")]) },
+      { id: "preset-quick-save", name: "Quick save", input: expression([{ type: "keys", keys: ["Control", "K"], shape: "held" }]), output: expression([{ type: "keys", keys: ["Control", "S"], shape: "held" }]) },
+      { id: "preset-insert-signoff", name: "Insert sign-off", input: expression([key("F8")]), output: expression([{ type: "macro", id: macro.id }]) },
     ],
   };
 }

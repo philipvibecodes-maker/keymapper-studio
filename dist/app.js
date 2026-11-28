@@ -6,7 +6,9 @@ import { runKeymapper } from "./simulator.js";
 
 const workspace = document.querySelector("#workspace");
 const dialog = document.querySelector("#editor");
-const storageKey = "keymapper-studio-v1";
+const legacyStorageKey = "keymapper-studio-v1";
+const storageKey = "keymapper-studio-v2";
+const trialStorageKey = "keymapper-studio-trial";
 const sections = {
   mappings: ["Mappings", "Assign new actions to keys, chords, and sequences."],
   macros: ["Macros", "Build reusable sequences you can run from any mapping."],
@@ -16,16 +18,30 @@ const sections = {
 const ctl = { shell: "bash", operations: [{ flag: "--next-key-info", value: "" }], pasted: "" };
 const sim = {
   trial: [], staged: [], group: "single", hold: 35, pause: 250, layout: "us", optionsOpen: false,
-  context: { title: "", windowClass: "", path: "", device: "", deviceId: "" }, customConfig: null,
+  context: { title: "", windowClass: "", path: "", device: "", deviceId: "" }, customConfig: null, useCustomConfig: false,
   output: null, ruleNames: {}, error: "", running: false, revision: 0,
 };
 const storageStatus = document.querySelector("#save-status");
+function readDraft() {
+  const stored = JSON.parse(localStorage.getItem(storageKey) ?? localStorage.getItem(legacyStorageKey));
+  return stored?.version === 1 && Array.isArray(stored.mappings) && Array.isArray(stored.macros) ? stored : initialState();
+}
+
 let state;
 try {
-  const stored = JSON.parse(localStorage.getItem(storageKey));
-  state = stored?.version === 1 && Array.isArray(stored.mappings) && Array.isArray(stored.macros) ? stored : initialState();
+  state = readDraft();
 } catch {
   state = initialState();
+  storageStatus.textContent = "Browser storage unavailable";
+}
+try {
+  const trial = JSON.parse(sessionStorage.getItem(trialStorageKey));
+  if (typeof trial?.text === "string") {
+    sim.customConfig = trial.text;
+    sim.useCustomConfig = trial.enabled === true;
+  }
+} catch {
+  // A trial can still be used in memory.
 }
 let view = "mappings";
 let editor;
@@ -53,15 +69,40 @@ function announce(message) {
   toastTimer = setTimeout(() => { notice.hidden = true; }, 4200);
 }
 
-function saveState() {
+async function updateDraft(edit) {
+  if (!navigator.locks) throw new Error("This browser cannot safely save shared drafts.");
+  await navigator.locks.request(storageKey, () => {
+    const draft = readDraft();
+    edit(draft);
+    configText(draft);
+    localStorage.setItem(storageKey, JSON.stringify(draft));
+    state = draft;
+  });
+  storageStatus.textContent = "Saved on this device";
+  invalidateTrial();
+}
+
+window.addEventListener("storage", ({ key }) => {
+  if (key !== storageKey) return;
   try {
-    localStorage.setItem(storageKey, JSON.stringify(state));
-    storageStatus.textContent = "Saved on this device";
+    state = readDraft();
+    invalidateTrial();
+    if (view === "mappings" || view === "macros") render();
+    else {
+      preview();
+      refreshTrace();
+    }
   } catch {
     storageStatus.textContent = "Browser storage unavailable";
-    announce("Browser storage is unavailable. Download your config to keep it.");
   }
-  invalidateTrial();
+});
+
+function saveTrialConfig() {
+  try {
+    sessionStorage.setItem(trialStorageKey, JSON.stringify({ enabled: sim.useCustomConfig, text: sim.customConfig }));
+  } catch {
+    announce("This trial configuration could not be saved for reload. Keep this tab open or copy the text.");
+  }
 }
 
 function preview() {
@@ -222,10 +263,10 @@ function simulatorOptions() {
       <p class="muted">Linux key codes. The selected layout converts text to key events. Characters that need a dead-key or compose sequence raise a diagnostic.</p>
       <div class="context-fields">${fields.map(([id, label]) => `<label>${label}<input data-sim-context="${id}" maxlength="500" value="${html(sim.context[id])}"></label>`).join("")}</div>
       <div class="sim-config-select">
-        <label><input type="checkbox" id="sim-custom" ${sim.customConfig === null ? "" : "checked"}> Use custom config for this trial</label>
+        <label><input type="checkbox" id="sim-custom" ${sim.useCustomConfig ? "checked" : ""}> Use custom config for this trial</label>
         ${info("About custom config", "Paste a full config to try contexts, stages, or other advanced features. The trial leaves your project and its download as they are. Local file includes are unavailable, and shell actions appear in the trace.")}
       </div>
-      ${sim.customConfig === null ? "" : `<label>Trial configuration<textarea id="sim-config" rows="7" maxlength="65536" spellcheck="false">${html(sim.customConfig)}</textarea></label>`}
+      ${!sim.useCustomConfig ? "" : `<label>Trial configuration<textarea id="sim-config" rows="7" spellcheck="false" aria-describedby="sim-config-limit">${html(sim.customConfig)}</textarea></label><p id="sim-config-limit" class="error" role="status" ${sim.customConfig.length > 65536 ? "" : "hidden"}>Shorten the trial configuration to 65,536 characters or fewer. Your full text is still here.</p>`}
     </div>
   </details>`;
 }
@@ -236,7 +277,7 @@ function simulatorView() {
   return heading(...sections.simulator)
     + `<section class="panel keyboard-panel">
       ${titleRow("Keyboard", "Queue keys below or record a timed trial with your keyboard.", info("About simulation coverage", "Runs the Keymapper 5.8.1 engine for Linux in your browser. Choose a text layout and supply simulated window or device values under Simulation settings."))}
-      <div class="keyboard-scroll"><div class="keyboard">${keyboard.map((row) => `<div class="keyboard-row">${row.map((name) => `<button type="button" class="keyboard-key ${highlightedKey(mapped, name) && sim.customConfig === null ? "mapped" : ""} ${highlightedKey(active, name) ? "output-key" : ""} ${sim.staged.includes(name) ? "staged" : ""}" data-action="sim-key" data-key="${html(name)}" aria-label="Add ${html(name)} to trial" title="${html(name)}" ${name === "Space" ? 'data-wide="space"' : name.length > 5 && !name.startsWith("Arrow") ? 'data-wide="yes"' : ""}>${html(labels[name] ?? name)}</button>`).join("")}</div>`).join("")}</div></div>
+      <div class="keyboard-scroll"><div class="keyboard">${keyboard.map((row) => `<div class="keyboard-row">${row.map((name) => `<button type="button" class="keyboard-key ${highlightedKey(mapped, name) && !sim.useCustomConfig ? "mapped" : ""} ${highlightedKey(active, name) ? "output-key" : ""} ${sim.staged.includes(name) ? "staged" : ""}" data-action="sim-key" data-key="${html(name)}" aria-label="Add ${html(name)} to trial" title="${html(name)}" ${name === "Space" ? 'data-wide="space"' : name.length > 5 && !name.startsWith("Arrow") ? 'data-wide="yes"' : ""}>${html(labels[name] ?? name)}</button>`).join("")}</div>`).join("")}</div></div>
       <div class="keyboard-legend"><span><i class="legend-input"></i> Visual mapping trigger</span><span><i class="legend-output"></i> Simulated output</span></div>
       <div class="trial-controls">
         <label>Keyboard entry<select id="sim-group">${option("single", "Individual keys", sim.group)}${option("chord", "Group as chord", sim.group)}${option("held", "Hold then press", sim.group)}</select></label>
@@ -423,7 +464,7 @@ function renderEditor() {
 function openEditor(kind, item, start = "input") {
   const existing = Boolean(item);
   const defaults = kind === "macro" ? { id: uid(), name: "", steps: [] } : { id: uid(), name: "", input: expression([]), output: expression([]) };
-  editor = { kind, exists: existing, value: item ? structuredClone(item) : defaults };
+  editor = { kind, exists: existing, original: item ? JSON.stringify(item) : null, value: item ? structuredClone(item) : defaults };
   if (start !== "input") editor.value.input.steps.push(key(start));
   renderEditor();
   dialog.showModal();
@@ -585,6 +626,7 @@ window.addEventListener("blur", () => {
 });
 
 dialog.addEventListener("cancel", (event) => {
+  if (editor?.saving) { event.preventDefault(); return; }
   if (!recording) return;
   event.preventDefault();
   stopRecording(false);
@@ -614,40 +656,66 @@ dialog.addEventListener("keydown", (event) => {
     addPicked(picker);
   }
 });
-dialog.addEventListener("submit", (event) => {
+class DraftConflict extends Error {}
+
+dialog.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (recording) return;
-  const item = editor.value;
+  if (recording || editor.saving) return;
+  const form = editor;
+  const item = structuredClone(form.value);
+  const isMacro = form.kind === "macro";
+  const collection = isMacro ? "macros" : "mappings";
+  const asCopy = event.submitter?.value === "copy";
   item.name = item.name.trim();
   if (!item.name) {
     editorError("Enter a name.");
     dialog.querySelector("#editor-name").focus();
     return;
   }
-  if (editor.kind === "macro") {
-    const previous = state.macros.find(({ id }) => id === item.id);
-    if (previous && previous.name !== item.name && manualReference(previous.name)) {
-      editorError("Update manual expressions that reference the old name before renaming this macro.");
-      return;
+  form.saving = true;
+  try {
+    await updateDraft((draft) => {
+      const values = draft[collection];
+      const index = values.findIndex(({ id }) => id === item.id);
+      if (asCopy) {
+        item.id = uid();
+        if (isMacro) {
+          const base = item.name;
+          let number = 1;
+          do item.name = `${base}_copy${number++}`; while (values.some(({ name }) => name === item.name));
+        }
+        values.push(item);
+      } else if (form.exists) {
+        if (index < 0 || JSON.stringify(values[index]) !== form.original)
+          throw new DraftConflict("This item changed in another tab. Save your edits as a copy to keep both versions.");
+        const previous = values[index];
+        if (isMacro && previous.name !== item.name && manualReference(draft, previous.name))
+          throw new Error("Update manual expressions that reference the old name before renaming this macro.");
+        values[index] = item;
+      } else values.push(item);
+    });
+    dialog.close();
+    render();
+    workspace.querySelector(`[data-action="edit-${isMacro ? "macro" : "rule"}"][data-id="${item.id}"]`)?.focus();
+    announce(isMacro ? "Macro saved" : "Mapping saved");
+  } catch (error) {
+    editorError(error.message);
+    if (error instanceof DraftConflict && !dialog.querySelector('[value="copy"]')) {
+      const copy = document.createElement("button");
+      copy.className = "button";
+      copy.type = "submit";
+      copy.value = "copy";
+      copy.textContent = "Save as copy";
+      dialog.querySelector('button[type="submit"]').before(copy);
+      copy.focus();
     }
+  } finally {
+    form.saving = false;
   }
-  const collection = editor.kind === "macro" ? "macros" : "mappings";
-  const values = [...state[collection]];
-  const index = values.findIndex(({ id }) => id === item.id);
-  if (index >= 0) values[index] = item;
-  else values.push(item);
-  const next = { ...state, [collection]: values };
-  try { configText(next); } catch (error) { editorError(error.message); return; }
-  state = next;
-  const label = editor.kind === "macro" ? "Macro" : "Mapping";
-  dialog.close();
-  saveState();
-  render();
-  workspace.querySelector(`[data-action="edit-${label === "Macro" ? "macro" : "rule"}"][data-id="${item.id}"]`)?.focus();
-  announce(`${label} saved`);
 });
 
 function handleEditorAction(action, node) {
+  if (editor.saving) return;
   const { scope, type, index } = node.dataset;
   if (action === "finish-recording" || action === "cancel-recording") {
     stopRecording(action === "finish-recording");
@@ -729,7 +797,7 @@ async function runTrial() {
   const revision = sim.revision;
   sim.running = true;
   try {
-    const { text, ruleNames } = sim.customConfig === null
+    const { text, ruleNames } = !sim.useCustomConfig
       ? configWithRuleNames(state) : { text: sim.customConfig, ruleNames: {} };
     const output = await runKeymapper(text, sim.layout, { ...sim.context }, sim.trial);
     if (revision === sim.revision) {
@@ -744,41 +812,61 @@ async function runTrial() {
   }
 }
 
-function mutateRules(action, id) {
-  const index = state.mappings.findIndex((item) => item.id === id);
-  if (index < 0) return;
+async function mutateRules(action, id) {
+  const rule = state.mappings.find((item) => item.id === id);
+  if (!rule) return;
   if (action === "edit-rule") {
-    openEditor("rule", state.mappings[index]);
+    openEditor("rule", rule);
     return;
   }
-  if (action === "delete-rule") {
-    if (!window.confirm(`Delete “${state.mappings[index].name}”?`)) return;
-    state.mappings.splice(index, 1);
-  } else if (action === "duplicate-rule") {
-    const duplicate = structuredClone(state.mappings[index]);
-    state.mappings.splice(index + 1, 0, { ...duplicate, id: uid(), name: `${duplicate.name} (copy)` });
-  } else move(state.mappings, index, action === "move-rule-up" ? -1 : 1);
-  saveState();
-  render();
+  const original = JSON.stringify(rule);
+  if (action === "delete-rule" && !window.confirm(`Delete “${rule.name}”?`)) return;
+  try {
+    await updateDraft(({ mappings }) => {
+      const index = mappings.findIndex((item) => item.id === id);
+      if (index < 0) throw new DraftConflict("This mapping was removed in another tab.");
+      if (action === "delete-rule") {
+        if (original !== JSON.stringify(mappings[index])) throw new DraftConflict("This mapping changed in another tab. Review it before deleting.");
+        mappings.splice(index, 1);
+      } else if (action === "duplicate-rule") {
+        const duplicate = structuredClone(mappings[index]);
+        mappings.splice(index + 1, 0, { ...duplicate, id: uid(), name: `${duplicate.name} (copy)` });
+      } else move(mappings, index, action === "move-rule-up" ? -1 : 1);
+    });
+    render();
+  } catch (error) {
+    announce(error.message);
+  }
 }
 
-function manualReference(name) {
+function manualReference(draft, name) {
   const reference = new RegExp(`\\b${name}\\b`);
-  return state.mappings.some(({ input, output }) => [input, output].some((expr) => isManualExpression(expr) && reference.test(expr.raw)));
+  return draft.mappings.some(({ input, output }) => [input, output].some((expr) => isManualExpression(expr) && reference.test(expr.raw)));
 }
 
-function deleteMacro(id) {
+function macroReferenced(draft, macro) {
+  return draft.mappings.some(({ output }) => !isManualExpression(output) && output.steps.some((step) => step.type === "macro" && step.id === macro.id))
+    || manualReference(draft, macro.name);
+}
+
+async function deleteMacro(id) {
   const macro = state.macros.find((item) => item.id === id);
   if (!macro) return;
-  const visualReference = state.mappings.some(({ output }) => !isManualExpression(output) && output.steps.some((step) => step.type === "macro" && step.id === id));
-  if (visualReference || manualReference(macro.name)) {
-    announce("This macro is referenced by a mapping. Replace or remove that reference first.");
-    return;
-  }
+  const warning = "This macro is referenced by a mapping. Replace or remove that reference first.";
+  if (macroReferenced(state, macro)) { announce(warning); return; }
+  const original = JSON.stringify(macro);
   if (!window.confirm(`Delete “${macro.name}”?`)) return;
-  state.macros = state.macros.filter((item) => item.id !== id);
-  saveState();
-  render();
+  try {
+    await updateDraft((draft) => {
+      const latest = draft.macros.find((item) => item.id === id);
+      if (JSON.stringify(latest) !== original) throw new DraftConflict("This macro changed in another tab. Review it before deleting.");
+      if (macroReferenced(draft, latest)) throw new DraftConflict(warning);
+      draft.macros = draft.macros.filter((item) => item.id !== id);
+    });
+    render();
+  } catch (error) {
+    announce(error.message);
+  }
 }
 
 workspace.addEventListener("click", (event) => {
@@ -837,7 +925,9 @@ workspace.addEventListener("change", ({ target }) => {
     refreshTrace();
   }
   if (target.id === "sim-custom") {
-    sim.customConfig = target.checked ? configText(state) : null;
+    sim.useCustomConfig = target.checked;
+    if (target.checked && sim.customConfig === null) sim.customConfig = configText(state);
+    saveTrialConfig();
     invalidateTrial();
     render();
     document.querySelector("#sim-custom")?.focus();
@@ -863,6 +953,8 @@ workspace.addEventListener("input", ({ target }) => {
   if (target.id === "sim-pause" && target.validity.valid && target.value) sim.pause = Number(target.value);
   if (target.id === "sim-config") {
     sim.customConfig = target.value;
+    document.querySelector("#sim-config-limit").hidden = target.value.length <= 65536;
+    saveTrialConfig();
     invalidateTrial();
     refreshTrace();
   }

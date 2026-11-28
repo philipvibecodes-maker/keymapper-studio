@@ -3,7 +3,8 @@ export const section = (page, title) => editor(page).locator(".edit-section").fi
 
 export async function addKey(area, name, shape = "single") {
   await area.getByLabel("Search keys").fill(name);
-  await area.getByLabel("Add as").selectOption(shape);
+  const modes = { single: "Sequence A B", chord: "Simultaneous (A B)", held: "Hold first A{B}" };
+  await area.getByRole("group", { name: "Add as" }).getByRole("radio", { name: modes[shape], exact: true }).check();
   await area.getByRole("button", { name: "Add key", exact: true }).click();
 }
 

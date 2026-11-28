@@ -51,6 +51,7 @@ try {
 let view = "mappings";
 let editor;
 let recording;
+let swallowEscapeRepeat = false;
 let toastTimer;
 
 const html = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -322,8 +323,9 @@ for (const id of ["close-import", "cancel-import"]) {
 
 function stepSummary(step) {
   if (step.type === "keys") {
-    const group = step.keys.map(kbd).join('<span class="plus">+</span>');
-    const nested = step.sequence?.map(stepSummary).join('<span class="sequence-gap">›</span>');
+    const held = step.shape === "held" && !step.sequence && step.keys.length > 1;
+    const group = (held ? step.keys.slice(0, -1) : step.keys).map(kbd).join('<span class="plus">+</span>');
+    const nested = held ? kbd(step.keys.at(-1)) : step.sequence?.map(stepSummary).join('<span class="sequence-gap">›</span>');
     return `<span class="key-step">${group}${nested ? `<span class="sequence-gap">held through</span>${nested}` : ""}</span>`;
   }
   if (step.type === "macro") return `<span class="chip macro-chip">${html(state.macros.find(({ id }) => id === step.id)?.name ?? "Choose macro")}</span>`;
@@ -753,17 +755,46 @@ document.querySelector("#navigation").onclick = (event) => {
   render();
 };
 
+const keyGroupChoices = {
+  single: ["Sequence", "A B", "Press each key in order."],
+  chord: ["Simultaneous", "(A B)", "Press both keys together in any order."],
+  held: ["Hold first", "A{B}", "Hold the first key while pressing the second."],
+};
+
+function groupingChoices(name, legend, values, current, attributes = "") {
+  return `<fieldset class="key-grouping"><legend>${legend}</legend><div class="key-group-options">
+    ${values.map((value) => {
+      const [label, example, tip] = keyGroupChoices[value];
+      return `<label title="${tip}"><input type="radio" name="${name}" value="${value}" ${attributes} ${current === value ? "checked" : ""}>
+        <span>${label} <code>${example}</code></span></label>`;
+    }).join("")}
+  </div></fieldset>`;
+}
+
 function keyPicker(scope) {
   return `<div class="key-picker">
     <label>Search keys<input data-key-picker="${scope}" list="key-options" autocomplete="off" placeholder="e.g. CapsLock"></label>
-    <label>Add as<select data-key-shape="${scope}"><option value="single">Next in sequence</option><option value="chord">Together with previous</option><option value="held">While previous is held</option></select></label>
     ${button("add-key", "Add key", `data-scope="${scope}"`)}
+    ${groupingChoices(`pick-shape-${scope}`, "Add as", ["single", "chord", "held"], editor.keyShapes[scope] ?? "single", `data-key-shape="${scope}"`)}
   </div>`;
+}
+
+function editablePair(step) {
+  if (step.type !== "keys" || step.keys.length > 2) return null;
+  if (!step.sequence) return step.keys.length === 2 ? step.keys : null;
+  const child = step.sequence[0];
+  if (step.keys.length === 1 && step.sequence.length === 1 && child.type === "keys" && !child.sequence && child.keys.length === 1)
+    return [...step.keys, child.keys[0]];
+  return null;
 }
 
 function stepEditor(step, index, scope, total) {
   const ref = `data-scope="${scope}" data-index="${index}"`;
   let field = stepSummary(step);
+  const grouping = editablePair(step)
+    ? groupingChoices(`pair-shape-${scope}-${index}`, "Key pair", ["chord", "held"], step.shape === "held" ? "held" : "chord",
+      `data-pair-shape="${scope}" data-pair-index="${index}"`)
+    : "";
   if (step.type === "wait" || step.type === "hold") {
     field = `${step.type === "hold" ? `<label>Hold key<input ${ref} data-field="key" list="key-options" value="${html(step.key)}"></label>` : ""}
       <label>Milliseconds<input ${ref} data-field="ms" type="number" min="1" max="65535" value="${html(step.ms)}"></label>`;
@@ -774,7 +805,7 @@ function stepEditor(step, index, scope, total) {
     ${iconButton("step-up", "Move step up", "↑", `${ref} ${index === 0 ? "disabled" : ""}`)}
     ${iconButton("step-down", "Move step down", "↓", `${ref} ${index === total - 1 ? "disabled" : ""}`)}
     ${iconButton("step-delete", "Remove step", "×", ref)}
-    </div></li>`;
+    </div>${grouping}</li>`;
 }
 
 function stepsEditor(steps, scope) {
@@ -838,7 +869,7 @@ function openEditor(kind, item, start = "input") {
   const defaults = kind === "macro" ? { id: uid(), name: "", steps: [] } : { id: uid(), name: defaultMappingName(state.mappings), input: expression([]), output: expression([]) };
   editor = {
     kind, exists: existing, original: item ? JSON.stringify(item) : null, value: item ? structuredClone(item) : defaults,
-    useDefaultName: kind === "rule" && !existing, timingOpen: false,
+    useDefaultName: kind === "rule" && !existing, timingOpen: false, keyShapes: {},
   };
   if (start !== "input") editor.value.input.steps.push(key(start));
   renderEditor();
@@ -864,7 +895,7 @@ function move(items, index, delta) {
 
 function addPicked(scope) {
   const field = dialog.querySelector(`[data-key-picker="${scope}"]`);
-  const shape = dialog.querySelector(`[data-key-shape="${scope}"]`).value;
+  const shape = editor.keyShapes[scope] ?? "single";
   const name = canonicalKey(field.value.trim());
   if (!isKey(name)) {
     editorError("Choose a known Keymapper key or enter a scan code.");
@@ -873,8 +904,8 @@ function addPicked(scope) {
   }
   const steps = scopedSteps(scope);
   const last = steps.at(-1);
-  if (shape !== "single") {
-    if (last?.type !== "keys" || last.sequence) {
+  if (shape !== "single" && last?.type === "keys") {
+    if (last.sequence) {
       editorError("Add a separate key before creating a new chord or held group.");
       return;
     }
@@ -884,6 +915,7 @@ function addPicked(scope) {
     }
     last.keys.push(name);
     last.shape = shape;
+    editor.keyShapes[scope] = "single";
   } else steps.push(key(name));
   renderEditor();
   dialog.querySelector(`[data-key-picker="${scope}"]`).focus();
@@ -931,6 +963,30 @@ function updateRecording() {
   }
 }
 
+const escapeHoldMs = 750;
+
+function startEscapeHold(capture) {
+  const progress = capture.bar.querySelector(".escape-progress");
+  progress.hidden = false;
+  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
+    capture.escapeAnimation = progress.firstElementChild.animate(
+      [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
+      { duration: escapeHoldMs, fill: "forwards" },
+    );
+  }
+  capture.escapeTimer = setTimeout(() => {
+    if (recording !== capture) return;
+    stopRecording(false);
+    announce("Recording canceled");
+  }, escapeHoldMs);
+}
+
+function stopEscapeHold(capture) {
+  clearTimeout(capture.escapeTimer);
+  capture.escapeAnimation?.cancel();
+  capture.bar.querySelector(".escape-progress").hidden = true;
+}
+
 const mouseKeys = ["ButtonLeft", "ButtonMiddle", "ButtonRight", "ButtonBack", "ButtonForward"];
 
 function startRecording(scope, trigger) {
@@ -941,6 +997,9 @@ function startRecording(scope, trigger) {
   bar.setAttribute("aria-label", "Key recorder");
   bar.innerHTML = `<span class="record-dot" aria-hidden="true"></span><output aria-live="polite"></output>
     <div class="actions">${button("finish-recording", "Use recording")}${button("cancel-recording", "Cancel recording")}</div>
+    <div class="recording-shortcut"><span>Hold <kbd>Esc</kbd> to cancel</span>
+      <span class="escape-progress" aria-hidden="true" hidden><span></span></span>
+    </div>
     <div class="pointer-capture" aria-label="Mouse recording area">Click or scroll here to record mouse input</div>`;
   const pointer = bar.querySelector(".pointer-capture");
   // Mouse events fire for every button, even when another button is held.
@@ -986,6 +1045,8 @@ function stopRecording(apply) {
     }
   }
 
+  if (capture.down.has("Escape")) swallowEscapeRepeat = true;
+  stopEscapeHold(capture);
   recording = null;
   capture.bar.remove();
   if (!use) {
@@ -1016,18 +1077,39 @@ window.addEventListener("mouseup", (event) => {
 }, true);
 
 window.addEventListener("keydown", (event) => {
-  if (!recording) return;
-  if (event.key === "Tab") return;
+  if (!recording && !swallowEscapeRepeat) return;
+  const name = eventKey(event);
+  if (swallowEscapeRepeat && name === "Escape") {
+    if (event.repeat) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    swallowEscapeRepeat = false;
+  }
+  if (!recording || event.key === "Tab") return;
   if (event.target.closest?.("button") && ["Enter", " "].includes(event.key)) return;
   event.preventDefault();
   event.stopPropagation();
-  const name = eventKey(event);
-  if (name && !event.repeat && !recording.down.has(name)) recordPress(recording, name);
+  if (name && !event.repeat && !recording.down.has(name)) {
+    recordPress(recording, name);
+    if (name === "Escape") startEscapeHold(recording);
+  }
   updateRecording();
 }, true);
 window.addEventListener("keyup", (event) => {
+  if (!recording && !swallowEscapeRepeat) return;
+  const name = eventKey(event);
+  if (name === "Escape") {
+    if (swallowEscapeRepeat) {
+      swallowEscapeRepeat = false;
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    if (recording) stopEscapeHold(recording);
+  }
   if (!recording) return;
-  recordRelease(recording, eventKey(event));
+  recordRelease(recording, name);
   updateRecording();
 }, true);
 window.addEventListener("blur", () => {
@@ -1038,10 +1120,7 @@ window.addEventListener("blur", () => {
 });
 
 dialog.addEventListener("cancel", (event) => {
-  if (editor?.saving) { event.preventDefault(); return; }
-  if (!recording) return;
-  event.preventDefault();
-  stopRecording(false);
+  if (editor?.saving || recording || swallowEscapeRepeat) event.preventDefault();
 });
 dialog.addEventListener("close", () => { if (!dialog.open) editor = null; });
 dialog.addEventListener("input", (event) => {
@@ -1054,8 +1133,25 @@ dialog.addEventListener("input", (event) => {
   if (field.dataset.field) scopedSteps(field.dataset.scope)[Number(field.dataset.index)][field.dataset.field] = field.value;
 });
 dialog.addEventListener("change", ({ target }) => {
+  if (target.dataset.keyShape) {
+    editor.keyShapes[target.dataset.keyShape] = target.value;
+    return;
+  }
+  if (target.dataset.pairShape) {
+    const scope = target.dataset.pairShape;
+    const index = Number(target.dataset.pairIndex);
+    const steps = scopedSteps(scope);
+    const keys = editablePair(steps[index]);
+    if (!keys) return;
+    stopRecording(false);
+    steps[index] = { type: "keys", keys, shape: target.value };
+    renderEditor();
+    dialog.querySelector(`[data-pair-shape="${scope}"][data-pair-index="${index}"]:checked`).focus();
+    return;
+  }
   const scope = target.dataset.mode;
   if (!scope) return;
+  stopRecording(false);
   const expr = editor.value[scope];
   if (target.value === "raw" && !expr.raw) {
     try { expr.raw = expressionText(expr, state.macros); } catch { expr.raw = ""; }

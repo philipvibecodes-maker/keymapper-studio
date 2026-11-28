@@ -216,6 +216,9 @@ dialog form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-h
   border-radius: 10px;
   padding: 9px;
 }
+.keyboard-media { grid-column: 1 / -1; display: flex; gap: 4px; padding: 0 0 3px; }
+.keyboard-media .keyboard-key { min-height: 30px; margin: 0; padding-inline: 10px; }
+.keyboard-media .keyboard-key:nth-child(3) { margin-inline-end: 8px; }
 .keyboard-block {
   display: grid;
   grid-template-rows: repeat(6, clamp(36px, 3.3vw, 48px));

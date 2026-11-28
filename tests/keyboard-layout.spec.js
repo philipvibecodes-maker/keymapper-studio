@@ -7,7 +7,7 @@ test("lays out the ANSI 104-key keyboard with separate arrows and number pad", a
   await page.goto("/");
   await page.getByRole("button", { name: "Simulator", exact: true }).click();
   const keyboard = page.getByRole("region", { name: "Full-size keyboard" });
-  await expect(keyboard.getByRole("button")).toHaveCount(104);
+  await expect(keyboard.locator(".keyboard-block").getByRole("button")).toHaveCount(104);
   const arrows = page.getByRole("group", { name: "Navigation and arrows" });
   const numpad = page.getByRole("group", { name: "Numeric keypad" });
   const [up, left, down, right, shift, pad7, padEnter, padPlus, pageDown] = await Promise.all([
@@ -64,4 +64,24 @@ test("keeps the number pad usable on narrow screens and highlights its queued ou
   await page.getByRole("button", { name: "Run simulation" }).click();
   await expect(key(page, "Numpad7")).toHaveClass(/output-prior/);
   await expect(key(page, "Numpad7")).not.toHaveClass(/output-held/);
+});
+
+test("queues media controls and highlights the Keymapper output", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Simulator", exact: true }).click();
+  await page.getByText("Simulation settings", { exact: true }).click();
+  await page.getByLabel("Use custom config for this trial").check();
+  await page.getByLabel("Trial configuration").fill("MediaTrackNext >> 0x73");
+  const media = page.getByRole("group", { name: "Media keys" });
+  await expect(media.getByRole("button")).toHaveCount(7);
+  const next = key(media, "MediaTrackNext");
+  const volumeUp = key(media, "AudioVolumeUp");
+
+  await next.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.locator("#trial-keys")).toContainText("MediaTrackNext");
+  await page.getByRole("button", { name: "Run simulation" }).click();
+  await expect(page.locator(".trace")).toContainText("↓ AudioVolumeUp");
+  await expect(volumeUp).toHaveClass(/output-prior/);
+  await expect(next).not.toHaveClass(/output-prior/);
 });

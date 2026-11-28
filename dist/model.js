@@ -43,10 +43,15 @@ export const keyboard = [
 const layoutKeys = keyboard.flatMap(({ rows }) => rows.flatMap((row) =>
   row.filter((cell) => typeof cell !== "number").map((cell) => Array.isArray(cell) ? cell[0] : cell)));
 
-const extras = "AudioVolumeMute AudioVolumeUp AudioVolumeDown MediaPlayPause MediaStop MediaTrackNext MediaTrackPrevious ButtonLeft ButtonRight ButtonMiddle ButtonBack ButtonForward WheelUp WheelDown WheelLeft WheelRight IntlBackslash IntlRo IntlYen Convert NonConvert KanaMode";
+export const mediaLabels = {
+  AudioVolumeMute: "Mute", AudioVolumeDown: "Vol −", AudioVolumeUp: "Vol +",
+  MediaTrackPrevious: "Previous", MediaPlayPause: "Play / pause", MediaTrackNext: "Next", MediaStop: "Stop",
+};
+
+const extras = "ButtonLeft ButtonRight ButtonMiddle ButtonBack ButtonForward WheelUp WheelDown WheelLeft WheelRight IntlBackslash IntlRo IntlYen Convert NonConvert KanaMode";
 const modifiers = ["Shift", "Control", "Alt", "Meta"];
 export const keys = [...new Set([
-  ...layoutKeys, ...extras.split(" "), ...modifiers,
+  ...layoutKeys, ...Object.keys(mediaLabels), ...extras.split(" "), ...modifiers,
   ...Array.from({ length: 12 }, (_, i) => `F${i + 13}`),
   ...Array.from({ length: 256 }, (_, i) => `Virtual${i}`),
 ])];
@@ -95,6 +100,8 @@ const scanNames = new Map([
   [0x60, "NumpadEnter"], [0x53, "NumpadDecimal"], [0x52, "Numpad0"], [0x4f, "Numpad1"],
   [0x50, "Numpad2"], [0x51, "Numpad3"], [0x4b, "Numpad4"], [0x4c, "Numpad5"],
   [0x4d, "Numpad6"], [0x47, "Numpad7"], [0x48, "Numpad8"], [0x49, "Numpad9"],
+  [0x71, "AudioVolumeMute"], [0x72, "AudioVolumeDown"], [0x73, "AudioVolumeUp"],
+  [0xa3, "MediaTrackNext"], [0xa4, "MediaPlayPause"], [0xa5, "MediaTrackPrevious"], [0xa6, "MediaStop"],
 ]);
 
 function scanCode(name) {

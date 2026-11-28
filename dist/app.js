@@ -1,6 +1,6 @@
 import {
   canonicalKey, commandText, configText, configWithRuleNames, ctlOptions, displayKey, earlierMatchingRule, eventKey, expression, expressionText,
-  initialState, isKey, isManualExpression, key, keyboard, keyboardLabels, keys, keysInStep, labels, parseKeyInfo, stepsFromRecording, stepText, uid,
+  initialState, isKey, isManualExpression, key, keyboard, keyboardLabels, keys, keysInStep, labels, mediaLabels, parseKeyInfo, stepsFromRecording, stepText, uid,
 } from "./model.js";
 import { applyTesterOutput, openKeymapperTester, runKeymapper } from "./simulator.js";
 
@@ -315,15 +315,21 @@ ${html(sim.customConfig)}</textarea></label><p id="sim-config-limit" class="erro
   </details>`;
 }
 
+function keyboardButton(name, label, placement = "") {
+  return `<button type="button" class="keyboard-key" data-action="sim-key" data-key="${html(name)}" ${placement}
+    aria-label="Add ${html(name)} to trial" title="${html(name)}">${html(label)}</button>`;
+}
+
 function keyboardView() {
-  return keyboard.map(({ id, label, rows }) => `
+  const media = `<div class="keyboard-media" role="group" aria-label="Media keys">
+    ${Object.entries(mediaLabels).map(([name, label]) => keyboardButton(name, label)).join("")}
+  </div>`;
+  return media + keyboard.map(({ id, label, rows }) => `
     <div class="keyboard-block keyboard-${id}" role="group" aria-label="${label}">
       ${rows.map((row, index) => row.map((cell) => {
         if (typeof cell === "number") return `<span data-row="${index + 1}" data-units="${cell}" aria-hidden="true"></span>`;
         const [name, units = 4, height = 1] = Array.isArray(cell) ? cell : [cell];
-        return `<button type="button" class="keyboard-key" data-action="sim-key" data-key="${html(name)}"
-          data-row="${index + 1}" data-units="${units}" data-rows="${height}"
-          aria-label="Add ${html(name)} to trial" title="${html(name)}">${html(keyboardLabels[name] ?? name)}</button>`;
+        return keyboardButton(name, keyboardLabels[name] ?? name, `data-row="${index + 1}" data-units="${units}" data-rows="${height}"`);
       }).join("")).join("")}
     </div>`).join("");
 }

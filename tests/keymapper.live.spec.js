@@ -86,6 +86,9 @@ test("Keymapper 5.8.1 loads the downloaded config and sends real Linux keyboard 
   await modal.getByRole("button", { name: "Use recording" }).click();
   await addKey(section(page, "Output"), "J");
   await saveMapping(page);
+  await newMapping(page, "Native media controls", "MediaTrackNext");
+  await addKey(section(page, "Output"), "AudioVolumeUp");
+  await saveMapping(page);
   await expect(editor(page)).toBeHidden();
 
   const directory = await mkdtemp(join(tmpdir(), "keymapper-studio-"));
@@ -114,6 +117,7 @@ test("Keymapper 5.8.1 loads the downloaded config and sends real Linux keyboard 
       ["F17", [], "Native suppression", ["Output suppressed"]],
       ["F18", [29, 37, 31], "Native recorded sequence", ["↓ ControlLeft", "↓ K", "↑ K", "↓ S"]],
       ["(ButtonLeft ButtonRight)", [36], "Native recorded mouse chord", ["↓ J"]],
+      ["MediaTrackNext", [115], "Native media controls", ["↓ AudioVolumeUp"]],
     ];
     await page.getByRole("button", { name: "Simulator" }).click();
     for (const [trigger, , name, expectedTrace] of cases) {

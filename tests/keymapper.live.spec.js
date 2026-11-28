@@ -61,6 +61,7 @@ test("Keymapper 5.8.1 loads the downloaded config and sends real Linux keyboard 
   await saveMapping(page);
   await newMapping(page, "Native release", "F16");
   await addKey(section(page, "Output"), "F6");
+  await section(page, "Output").getByText("Timing and release", { exact: true }).click();
   await section(page, "Output").getByRole("button", { name: "On release" }).click();
   await addKey(section(page, "Output"), "E");
   await saveMapping(page);

@@ -88,6 +88,7 @@ test("creates and reorders macro steps, then propagates a rename to a mapping", 
 
 test("simulates first-match precedence, release phases, chords, and pass-through", async ({ page }) => {
   await newMapping(page, "Release example", "CapsLock");
+  await section(page, "Output").getByText("Timing and release", { exact: true }).click();
   await section(page, "Output").getByRole("button", { name: "On release" }).click();
   await addKey(section(page, "Output"), "B");
   await saveMapping(page);

@@ -4,7 +4,7 @@ A browser-local GUI for generating [Keymapper 5.8.1](https://github.com/houmain/
 
 ## Simulator
 
-The Studio runs Keymapper’s parser, matching engine, and event scheduler in a WebAssembly worker. It uses Linux key codes, a simulated clock, and a fresh configuration for each trial. Use the generated config or paste one into the simulator's temporary config editor. Set simulated window and device attributes under **Simulation settings**.
+The Studio runs Keymapper’s parser, matching engine, and event scheduler in a WebAssembly worker. In the typing tester, press physical keys in the text field to see the text and keys Keymapper sends as you type. The selected layout determines the text. Tab moves focus. Queued trials use a fresh configuration and a simulated clock so you can replay exact timings. Use the generated config or paste one into the simulator's temporary config editor. Set simulated window and device attributes under **Simulation settings**.
 
 The simulator converts text using direct key combinations from the US English, UK English, or German layouts. Characters that require dead keys, compose sequences, or a different layout produce a diagnostic. It previews terminal actions and does not access local configuration includes.
 

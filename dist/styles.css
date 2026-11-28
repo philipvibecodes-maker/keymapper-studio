@@ -291,3 +291,24 @@ dialog form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-h
   .step-row .step-kind { grid-column: 1 / -1; }
   .mode-label { font-size: 0; }
 }
+
+.tester-fields { display: grid; gap: 7px; max-width: 956px; padding: 0 18px 14px; }
+#test-typing { min-height: 94px; padding: 11px; border-color: #657b9d; font: .97rem/1.55 var(--mono); }
+#test-typing:focus { border-color: var(--accent); }
+.tester-tools { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.tester-tools .button { white-space: nowrap; }
+.tester-output { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.queued-trial-heading { border-top: 1px solid var(--line); padding: 12px 18px 0; }
+.edit-title { flex: 1; }
+.edit-title p { font-size: .76rem; }
+.edit-section { padding: 12px; }
+.record-button { border-color: #4b827e; background: #173136; color: var(--accent); }
+.output-timing { flex: 1 0 100%; }
+.output-timing > summary { width: fit-content; padding-block: 5px; color: var(--muted); font-size: .81rem; }
+.output-timing > div { padding-block: 4px; }
+@media (max-width: 400px) {
+  .edit-section header { flex-wrap: wrap; }
+  .mode-label { max-width: 51%; }
+  .key-picker { grid-template-columns: minmax(0, 1fr) auto; }
+  .key-picker label:first-child { grid-column: 1 / -1; }
+}

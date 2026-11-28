@@ -55,6 +55,22 @@ for label, layout in layouts:
     lines.append(f"static constexpr LayoutEntry {label}[] = {{")
     lines.extend(f"  {{ {point}, {code}, {mods} }}," for point, (code, mods) in sorted(symbols.items()))
     lines.extend(["};", ""])
+    caps = 1 << mod_index(keymap, b"Lock")
+    output = {}
+    for combo in range(8):
+        mask = (shifts if combo & 1 else 0) | (altgr if combo & 2 else 0)
+        state_update(state, mask, 0, caps if combo & 4 else 0, 0, 0, 0)
+        for name in physical:
+            code = key_for_name(keymap, name.encode())
+            if 8 <= code <= 255:
+                point = key_utf32(state, code)
+                if point >= 32 and point != 127:
+                    output.setdefault(code - 8, [0] * 8)[combo] = point
+    lines.append(f"static constexpr OutputEntry {label}_output[] = {{")
+    for code, points in sorted(output.items()):
+        values = ", ".join(map(str, points))
+        lines.append(f"  {{ {code}, {{ {values} }} }},")
+    lines.extend(["};", ""])
     state_unref(state)
     keymap_unref(keymap)
 context_unref(ctx)

@@ -49,3 +49,64 @@ export function runKeymapper(config, layout, context, steps) {
     worker.postMessage({ config, layout, context, events });
   });
 }
+
+export function openKeymapperTester(config, layout, context, onEvents, onError) {
+  const worker = new Worker(new URL("./engine/worker.js", import.meta.url), { type: "module" });
+  const start = performance.now();
+  const timeout = setTimeout(() => fail("Keymapper took too long to start."), 8000);
+  function close() {
+    clearTimeout(timeout);
+    worker.terminate();
+  }
+  function fail(message) {
+    close();
+    onError(message);
+  }
+  worker.onmessage = ({ data }) => {
+    clearTimeout(timeout);
+    if (data.error) fail(data.error);
+    else onEvents(data.events);
+  };
+  worker.onerror = () => fail("The Keymapper engine could not load. Reload the site and try again.");
+  worker.postMessage({ type: "live-start", origin: performance.timeOrigin + start, config, layout, context });
+  return {
+    key(name, down) {
+      worker.postMessage({
+        type: "live-key",
+        event: { key: name, down, amount: 0, time: Math.round(performance.now() - start) },
+      });
+    },
+    close,
+  };
+}
+
+export function applyTesterOutput(field, name, point, held) {
+  const control = held.has("ControlLeft") || held.has("ControlRight");
+  if (control && name === "A") {
+    field.setSelectionRange(0, field.value.length);
+    return;
+  }
+  if (control || ["AltLeft", "MetaLeft", "MetaRight"].some((key) => held.has(key))) return;
+
+  const { value, selectionStart: start, selectionEnd: end } = field;
+  if (point) {
+    field.setRangeText(String.fromCodePoint(point), start, end, "end");
+  } else if (name === "Backspace" || name === "Delete") {
+    if (start !== end) field.setRangeText("", start, end, "end");
+    else if (name === "Backspace" && start > 0) {
+      const previous = Array.from(value.slice(Math.max(0, start - 2), start)).at(-1);
+      field.setRangeText("", start - previous.length, start, "end");
+    } else if (name === "Delete" && end < value.length) {
+      field.setRangeText("", start, end + String.fromCodePoint(value.codePointAt(end)).length, "end");
+    }
+  } else if (name === "ArrowLeft" || name === "ArrowRight") {
+    const left = name === "ArrowLeft";
+    const offset = left ? start : end;
+    const position = start !== end ? offset : Math.min(value.length, Math.max(0, offset + (left ? -1 : 1)));
+    field.setSelectionRange(position, position);
+  } else if (name === "Home" || name === "End") {
+    const newline = name === "Home" ? value.lastIndexOf("\n", start - 1) : value.indexOf("\n", end);
+    const position = name === "Home" ? (start === 0 ? 0 : newline + 1) : (newline < 0 ? value.length : newline);
+    field.setSelectionRange(position, position);
+  }
+}

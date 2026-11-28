@@ -6,10 +6,12 @@
 #include <algorithm>
 #include <cmath>
 #include <emscripten.h>
+#include <set>
 #include <sstream>
 #include <utility>
 
 bool set_browser_layout(std::string_view layout);
+char32_t browser_output_character(Key key, bool shift, bool right_alt, bool caps);
 
 namespace {
 constexpr size_t max_events = 12000;
@@ -130,11 +132,19 @@ public:
     apply_toggles();
   }
 
+  Clock::time_point next_timeout() const {
+    const auto start = timeout_start_at();
+    return start ? *start + std::chrono::duration_cast<Clock::duration>(timeout())
+                 : Clock::time_point::max();
+  }
+
+  Clock::time_point next_timer() const {
+    return std::min(next_timeout(), flush_scheduled_at().value_or(Clock::time_point::max()));
+  }
+
   void advance(Clock::time_point target) {
     for (auto iteration = 0; iteration < 10000; ++iteration) {
-      const auto start = timeout_start_at();
-      const auto timeout_due = start ? *start + std::chrono::duration_cast<Clock::duration>(timeout())
-                                    : Clock::time_point::max();
+      const auto timeout_due = next_timeout();
       const auto flush_due = flush_scheduled_at().value_or(Clock::time_point::max());
       const auto next = std::min(timeout_due, flush_due);
       if (next > target || next == Clock::time_point::max()) {
@@ -144,7 +154,7 @@ public:
       clock_time = std::max(clock_time, next);
       phase = "Timer";
       if (timeout_due <= clock_time) {
-        const auto elapsed = clock_time - *start;
+        const auto elapsed = clock_time - *timeout_start_at();
         cancel_timeout();
         translate_input(make_input_timeout_event(std::chrono::round<std::chrono::milliseconds>(elapsed)), Stage::any_device_index);
       }
@@ -155,7 +165,7 @@ public:
 
   void feed(Key key, bool down, int amount, int elapsed) {
     const auto target = Clock::time_point(std::chrono::milliseconds(elapsed));
-    if (target < clock_time || target.time_since_epoch() > max_duration)
+    if (target < clock_time || (!live && target.time_since_epoch() > max_duration))
       throw std::runtime_error("The trial contains an invalid timestamp.");
     advance(target);
     phase = down ? "Press" : "Release";
@@ -168,6 +178,12 @@ public:
       if (down || is_mouse_wheel(key)) push("forward", key_name(key));
       on_send_key(event);
     }
+  }
+
+  void begin_live() { live = true; }
+
+  void advance_live(int elapsed) {
+    advance(std::max(clock_time, Clock::time_point(std::chrono::milliseconds(elapsed))));
   }
 
   void finish() {
@@ -201,10 +217,29 @@ private:
   std::vector<GrabDeviceFilter> device_filters;
   std::string device_name;
   std::string device_id;
+  bool live = false;
+  bool caps = false;
+  std::set<Key> output_down;
+
+  char32_t output_text(Key key, bool down) {
+    if (!down) {
+      output_down.erase(key);
+      return 0;
+    }
+    if (output_down.insert(key).second && key == Key::CapsLock) caps = !caps;
+    const auto held = [&](Key name) { return output_down.count(name) != 0; };
+    if (held(Key::ControlLeft) || held(Key::ControlRight) || held(Key::AltLeft) ||
+        held(Key::MetaLeft) || held(Key::MetaRight)) return 0;
+    return browser_output_character(key, held(Key::ShiftLeft) || held(Key::ShiftRight), held(Key::AltRight), caps);
+  }
 
   bool on_send_key(const KeyEvent& event) override {
     if (is_mouse_wheel(event.key)) push("wheel", key_name(event.key));
-    else push(event.state == KeyState::Up ? "up" : "down", key_name(event.key));
+    else {
+      const auto down = event.state != KeyState::Up;
+      const auto point = live ? output_text(event.key, down) : 0;
+      push(down ? "down" : "up", key_name(event.key), static_cast<int>(point));
+    }
     return true;
   }
 
@@ -219,6 +254,27 @@ private:
 
 std::unique_ptr<BrowserState> state;
 std::string response;
+
+const char* serialize_trace(bool live) {
+  auto json = std::ostringstream();
+  json << "{\"events\":[";
+  const char* comma = "";
+  for (const auto& event : trace) {
+    json << comma << "{\"time\":" << event.elapsed << ",\"type\":" << quote(event.type)
+         << ",\"phase\":" << quote(event.phase) << ",\"detail\":" << quote(event.detail)
+         << ",\"value\":" << event.value << "}";
+    comma = ",";
+  }
+  json << "]";
+  if (live && state->next_timer() != Clock::time_point::max()) {
+    const auto timer = std::chrono::ceil<std::chrono::milliseconds>(state->next_timer().time_since_epoch());
+    json << ",\"nextTimer\":" << timer.count();
+  }
+  json << "}";
+  trace.clear();
+  response = json.str();
+  return response.c_str();
+}
 
 template<typename Callback>
 const char* result(Callback &&callback) {
@@ -272,20 +328,21 @@ EMSCRIPTEN_KEEPALIVE const char* feed_key(const char* name, int down, int amount
   });
 }
 
+EMSCRIPTEN_KEEPALIVE const char* read_live_trace(int elapsed) {
+  try {
+    state->begin_live();
+    state->advance_live(elapsed);
+    return serialize_trace(true);
+  } catch (const std::exception& error) {
+    response = "{\"error\":" + quote(error.what()) + "}";
+    return response.c_str();
+  }
+}
+
 EMSCRIPTEN_KEEPALIVE const char* finish_trial() {
   try {
     state->finish();
-    auto json = std::ostringstream();
-    json << "{\"events\":[";
-    const char* comma = "";
-    for (const auto& event : trace) {
-      json << comma << "{\"time\":" << event.elapsed << ",\"type\":" << quote(event.type)
-           << ",\"phase\":" << quote(event.phase) << ",\"detail\":" << quote(event.detail)
-           << ",\"value\":" << event.value << "}";
-      comma = ",";
-    }
-    json << "]}";
-    response = json.str();
+    serialize_trace(false);
   } catch (const std::exception& error) {
     response = "{\"error\":" + quote(error.what()) + "}";
   }

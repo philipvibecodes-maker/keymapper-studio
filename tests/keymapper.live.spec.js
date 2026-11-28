@@ -66,6 +66,25 @@ test("Keymapper 5.8.1 loads the downloaded config and sends real Linux keyboard 
   await saveMapping(page);
   await newMapping(page, "Native suppression", "F17");
   await saveMapping(page);
+  await newMapping(page, "Native recorded sequence", "F18");
+  const modal = editor(page);
+  await modal.getByRole("button", { name: "Record output" }).click();
+  await page.keyboard.down("ControlLeft");
+  await page.keyboard.press("KeyK");
+  await page.keyboard.press("KeyS");
+  await page.keyboard.up("ControlLeft");
+  await modal.getByRole("button", { name: "Use recording" }).click();
+  await saveMapping(page);
+  await newMapping(page, "Native recorded mouse chord");
+  await modal.getByRole("button", { name: "Record input" }).click();
+  await modal.getByLabel("Mouse recording area").hover();
+  await page.mouse.down({ button: "left" });
+  await page.mouse.down({ button: "right" });
+  await page.mouse.up({ button: "right" });
+  await page.mouse.up({ button: "left" });
+  await modal.getByRole("button", { name: "Use recording" }).click();
+  await addKey(section(page, "Output"), "J");
+  await saveMapping(page);
   await expect(editor(page)).toBeHidden();
 
   const directory = await mkdtemp(join(tmpdir(), "keymapper-studio-"));
@@ -81,7 +100,9 @@ test("Keymapper 5.8.1 loads the downloaded config and sends real Linux keyboard 
     const bootstrapPath = join(directory, "safe-start.conf");
     await getConfig(page, exportPath);
     await writeFile(wrapperPath, `@skip-device /.*/\n@include "${exportPath}"\n`);
-    await writeFile(bootstrapPath, "@skip-device /.*/\nF24 >> F24\n");
+    // Keep mouse handling enabled across the config switch so the daemon
+    // does not reconnect and replace the virtual keyboard under the observer.
+    await writeFile(bootstrapPath, "@skip-device /.*/\nButtonLeft >> F24\n");
     await run("keymapper", ["--no-tray", "--no-notify", "--check", "-c", wrapperPath]);
 
     const cases = [
@@ -90,13 +111,15 @@ test("Keymapper 5.8.1 loads the downloaded config and sends real Linux keyboard 
       ["F15", [46, 32], "Native macro", ["↓ C", "Wait 160 ms", "↓ D"]],
       ["F16", [64, 18], "Native release", ["↓ F6", "↓ E"]],
       ["F17", [], "Native suppression", ["Output suppressed"]],
+      ["F18", [29, 37, 31], "Native recorded sequence", ["↓ ControlLeft", "↓ K", "↑ K", "↓ S"]],
+      ["(ButtonLeft ButtonRight)", [36], "Native recorded mouse chord", ["↓ J"]],
     ];
     await page.getByRole("button", { name: "Simulator" }).click();
     for (const [trigger, , name, expectedTrace] of cases) {
       await page.getByRole("button", { name: "Clear", exact: true }).click();
-      const grouped = trigger.includes("{");
-      await page.getByLabel("Keyboard entry").selectOption(grouped ? "held" : "single");
-      for (const part of trigger.split(/[{}]/).filter(Boolean)) {
+      const entryMode = trigger.includes("{") ? "held" : trigger.startsWith("(") ? "chord" : "single";
+      await page.getByLabel("Keyboard entry").selectOption(entryMode);
+      for (const part of trigger.split(/[{}()\s]+/).filter(Boolean)) {
         await page.getByLabel("Other key").fill(part);
         await page.getByRole("button", { name: "Queue key" }).click();
       }
@@ -152,21 +175,37 @@ test("Keymapper 5.8.1 loads the downloaded config and sends real Linux keyboard 
       throw new Error(`Could not observe Keymapper's virtual keyboard.\n${monitorLog}\n${log}`, { cause: error });
     }
 
-    for (const [trigger, output, , , injectCommand] of cases) {
-      const start = events.length;
-      // On the same connection, a direct Z release marks the end of the input trial.
-      const withTimeout = injectCommand.replace("keymapperctl ", "keymapperctl --timeout 1200 ");
-      await runCtl("bash", ["-c", withTimeout + " --output Z"]);
-      let batch;
-      await expect.poll(() => {
-        batch = events.slice(start);
-        return batch.some(({ code, value }) => code === 44 && value === 0);
-      }, { message: `Linux received the output for ${trigger}` }).toBe(true);
+    // Keep one control connection open. The Z release marks each batch,
+    // with time for the delayed macro to finish before its marker.
+    const operations = [...cases.map((entry) => entry[4]), ...literalCases.map((entry) => entry[1])];
+    const requests = operations.map((operation) => operation.slice("keymapperctl ".length));
+    try {
+      await runCtl("bash", ["-c", `keymapperctl --timeout 1200 ${requests.join(" --wait 250 --output Z ")} --wait 250 --output Z`]);
+    } catch (error) {
+      throw new Error(`Native control failed.\n${log}`, { cause: error });
+    }
+    await expect.poll(() => events.filter(({ code, value }) => code === 44 && value === 0).length).toBe(operations.length);
+    const batches = [];
+    let start = 0;
+    for (const [index, { code, value }] of events.entries()) {
+      if (code === 44 && value === 0) {
+        batches.push(events.slice(start, index + 1));
+        start = index + 1;
+      }
+    }
+
+    for (const [index, [trigger, output]] of cases.entries()) {
+      const batch = batches[index];
       const downs = batch.filter(({ value }) => value === 1);
       expect(downs.map(({ code }) => code), trigger).toEqual([...output, 44]);
       if (trigger === "F15") expect(downs[1].ms - downs[0].ms).toBeGreaterThanOrEqual(120);
       if (trigger === "F16") {
         expect(batch.map(({ code, value }) => [code, value])).toEqual([[64, 1], [64, 0], [18, 1], [18, 0], [44, 1], [44, 0]]);
+      }
+      if (trigger === "F18") {
+        const keyOrder = batch.filter(({ code }) => code !== 44).map(({ code, value }) => [code, value]);
+        expect(keyOrder.slice(0, 4)).toEqual([[29, 1], [37, 1], [37, 0], [31, 1]]);
+        expect(keyOrder.slice(4)).toContainEqual([29, 0]);
       }
       process.stdout.write(`${trigger} → ${output.length ? output.join(", ") : "suppressed"} (Linux key codes)\n`);
     }
@@ -174,14 +213,10 @@ test("Keymapper 5.8.1 loads the downloaded config and sends real Linux keyboard 
     // The NUC test session uses a US layout. Decode the emitted physical keys,
     // including Shift, to distinguish a double quote from an apostrophe.
     const us = { 30: "aA", 48: "bB", 40: "'\"", 43: "\\|", 49: "nN", 12: "-_", 28: "\n\n" };
-    for (const [value, literalCommand] of literalCases) {
-      const start = events.length;
-      const withTimeout = literalCommand.replace("keymapperctl ", "keymapperctl --timeout 1200 ");
-      await runCtl("bash", ["-c", withTimeout + " --output Z"]);
-      await expect.poll(() => events.slice(start).some(({ code, value }) => code === 44 && value === 0)).toBe(true);
+    for (const [index, [value]] of literalCases.entries()) {
       let shift = false;
       let typed = "";
-      for (const event of events.slice(start)) {
+      for (const event of batches[cases.length + index]) {
         if (event.code === 44) break;
         if (event.code === 42 || event.code === 54) shift = event.value !== 0;
         else if (event.value === 1) typed += us[event.code]?.[Number(shift)] ?? "?";

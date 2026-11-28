@@ -1,6 +1,6 @@
 import {
   canonicalKey, commandText, configText, configWithRuleNames, ctlOptions, displayKey, earlierMatchingRule, eventKey, expression, expressionText,
-  initialState, isKey, isManualExpression, key, keyboard, keys, labels, parseKeyInfo, stepText, uid,
+  initialState, isKey, isManualExpression, key, keyboard, keys, keysInStep, labels, parseKeyInfo, stepsFromRecording, stepText, uid,
 } from "./model.js";
 import { runKeymapper } from "./simulator.js";
 
@@ -77,7 +77,7 @@ function validateDraftSave(previous, draft) {
     // A legacy scan code can be invalid without making other items impossible to edit.
     // Only skip scan validation for a byte-for-byte unchanged legacy item.
     const safeSteps = (steps) => steps.map((step) => {
-      if (step.type === "keys") return { ...step, keys: step.keys.map((name) => isKey(name) ? name : "Escape") };
+      if (step.type === "keys") return { ...step, keys: step.keys.map((name) => isKey(name) ? name : "Escape"), sequence: step.sequence && safeSteps(step.sequence) };
       if (step.type === "hold" && !isKey(step.key)) return { ...step, key: "Escape" };
       return step;
     });
@@ -181,7 +181,11 @@ document.querySelector("#download").onclick = () => {
 };
 
 function stepSummary(step) {
-  if (step.type === "keys") return `<span class="key-step">${step.keys.map(kbd).join('<span class="plus">+</span>')}</span>`;
+  if (step.type === "keys") {
+    const group = step.keys.map(kbd).join('<span class="plus">+</span>');
+    const nested = step.sequence?.map(stepSummary).join('<span class="sequence-gap">›</span>');
+    return `<span class="key-step">${group}${nested ? `<span class="sequence-gap">held through</span>${nested}` : ""}</span>`;
+  }
   if (step.type === "macro") return `<span class="chip macro-chip">${html(state.macros.find(({ id }) => id === step.id)?.name ?? "Choose macro")}</span>`;
   if (step.type === "text") return `<span class="chip">${html(JSON.stringify(step.value))}</span>`;
   if (step.type === "hold") return `${kbd(step.key)} <span class="chip">${html(step.ms)} ms</span>`;
@@ -299,7 +303,7 @@ ${html(sim.customConfig)}</textarea></label><p id="sim-config-limit" class="erro
 }
 
 function simulatorView() {
-  const mapped = new Set(state.mappings.flatMap(({ input }) => isManualExpression(input) ? [] : input.steps.flatMap((step) => step.keys.map(displayKey))));
+  const mapped = new Set(state.mappings.flatMap(({ input }) => isManualExpression(input) ? [] : input.steps.flatMap(keysInStep).map(displayKey)));
   const active = activeKeys();
   return heading(...sections.simulator)
     + `<section class="panel keyboard-panel">
@@ -527,8 +531,8 @@ function addPicked(scope) {
   const steps = scopedSteps(scope);
   const last = steps.at(-1);
   if (shape !== "single") {
-    if (last?.type !== "keys") {
-      editorError("Add a key first, then join the next key to it.");
+    if (last?.type !== "keys" || last.sequence) {
+      editorError("Add a separate key before creating a new chord or held group.");
       return;
     }
     if (last.keys.includes(name)) {
@@ -542,32 +546,49 @@ function addPicked(scope) {
   dialog.querySelector(`[data-key-picker="${scope}"]`).focus();
 }
 
-function captureEvent(capture, name, down) {
-  if (capture.scope !== "sim") return;
+function captureTime(capture) {
   const now = performance.now();
   capture.origin ??= now;
-  capture.events.push({ key: name, down, time: Math.round(now - capture.origin) });
+  return Math.round(now - capture.origin);
 }
 
-function releaseCaptured(capture, name) {
-  if (capture.down.delete(name)) captureEvent(capture, name, false);
-}
-
-function captureStep(capture, name) {
+function recordPress(capture, name) {
   if (capture.down.has(name)) return;
-  captureEvent(capture, name, true);
-  if (!capture.down.size) capture.steps.push(key(name));
-  else if (!capture.steps.at(-1).keys.includes(name)) {
-    capture.steps.at(-1).keys.push(name);
-    capture.steps.at(-1).shape = "chord";
-  }
   capture.down.add(name);
+  capture.events.push({ key: name, down: true, time: captureTime(capture) });
+}
+
+function recordRelease(capture, name) {
+  if (!capture.down.delete(name)) return;
+  capture.events.push({ key: name, down: false, time: captureTime(capture) });
+}
+
+function completedEvents(capture) {
+  const time = capture.events.at(-1)?.time ?? 0;
+  return [...capture.events, ...[...capture.down].reverse().map((key) => ({ key, down: false, time }))];
 }
 
 function updateRecording() {
-  if (!recording) return;
-  recording.bar.querySelector("output").textContent = recording.steps.map((step) => step.keys.join(" + ")).join("  ›  ") || "Listening for keys…";
+  const capture = recording;
+  if (!capture) return;
+  const output = capture.bar.querySelector("output");
+  if (!capture.events.length) {
+    output.textContent = "Listening for keys…";
+    return;
+  }
+  if (capture.scope === "sim") {
+    const last = capture.events.at(-1);
+    output.textContent = `${capture.events.length} events · ${last.down ? "↓" : "↑"} ${last.key}`;
+    return;
+  }
+  try {
+    output.textContent = stepsFromRecording(completedEvents(capture)).map((step) => stepText(step)).join(" ");
+  } catch (error) {
+    output.textContent = error.message;
+  }
 }
+
+const mouseKeys = ["ButtonLeft", "ButtonMiddle", "ButtonRight", "ButtonBack", "ButtonForward"];
 
 function startRecording(scope, trigger) {
   stopRecording(false);
@@ -579,20 +600,17 @@ function startRecording(scope, trigger) {
     <div class="actions">${button("finish-recording", "Use recording")}${button("cancel-recording", "Cancel recording")}</div>
     <div class="pointer-capture" aria-label="Mouse recording area">Click or scroll here to record mouse input</div>`;
   const pointer = bar.querySelector(".pointer-capture");
-  const mouseKeys = ["ButtonLeft", "ButtonMiddle", "ButtonRight", "ButtonBack", "ButtonForward"];
+  // Mouse events fire for every button, even when another button is held.
+  // Suppress synthesized mouse events from touch and pen input.
   pointer.addEventListener("pointerdown", (event) => {
+    if (event.pointerType !== "mouse") event.preventDefault();
+  });
+  pointer.addEventListener("mousedown", (event) => {
     const name = mouseKeys[event.button];
-    if (event.pointerType !== "mouse" || !name || !recording) return;
+    if (!name || !recording) return;
     event.preventDefault();
-    pointer.setPointerCapture(event.pointerId);
-    captureStep(recording, name);
+    recordPress(recording, name);
     updateRecording();
-  });
-  pointer.addEventListener("pointerup", (event) => {
-    if (recording) releaseCaptured(recording, mouseKeys[event.button]);
-  });
-  pointer.addEventListener("lostpointercapture", () => {
-    if (recording) for (const name of mouseKeys) releaseCaptured(recording, name);
   });
   pointer.addEventListener("contextmenu", (event) => event.preventDefault());
   pointer.addEventListener("wheel", (event) => {
@@ -601,39 +619,58 @@ function startRecording(scope, trigger) {
     const name = Math.abs(event.deltaX) > Math.abs(event.deltaY)
       ? (event.deltaX > 0 ? "WheelRight" : "WheelLeft")
       : (event.deltaY > 0 ? "WheelDown" : "WheelUp");
-    captureStep(recording, name);
-    releaseCaptured(recording, name);
+    recordPress(recording, name);
+    recordRelease(recording, name);
     updateRecording();
   }, { passive: false });
   trigger.parentElement.insertAdjacentElement("afterend", bar);
-  recording = { scope, trigger, bar, steps: [], down: new Set(), events: [] };
+  recording = { scope, trigger, bar, down: new Set(), events: [] };
   updateRecording();
   bar.focus();
 }
 
 function stopRecording(apply) {
-  if (!recording) return;
   const capture = recording;
+  if (!capture) return;
+  const use = apply && capture.events.length;
+  let steps;
+  if (use && capture.scope !== "sim") {
+    try {
+      steps = stepsFromRecording(completedEvents(capture));
+    } catch (error) {
+      capture.bar.querySelector("output").textContent = error.message;
+      return;
+    }
+  }
+
   recording = null;
   capture.bar.remove();
-  if (apply && capture.steps.length) {
-    if (capture.scope === "sim") {
-      queueStaged();
-      for (const name of [...capture.down].reverse()) releaseCaptured(capture, name);
-      sim.trial.push({ type: "recording", events: capture.events });
-      invalidateTrial();
-      render();
-      document.querySelector("#record-trial")?.focus();
-    } else {
-      scopedSteps(capture.scope).push(...capture.steps);
-      renderEditor();
-      dialog.querySelector(`[data-action="record"][data-scope="${capture.scope}"]`)?.focus();
-    }
-  } else {
+  if (!use) {
     capture.trigger.focus();
     if (apply) announce("Record at least one key.");
+    return;
+  }
+
+  if (capture.scope === "sim") {
+    queueStaged();
+    for (const name of [...capture.down].reverse()) recordRelease(capture, name);
+    sim.trial.push({ type: "recording", events: capture.events });
+    invalidateTrial();
+    render();
+    document.querySelector("#record-trial")?.focus();
+  } else {
+    scopedSteps(capture.scope).push(...steps);
+    renderEditor();
+    dialog.querySelector(`[data-action="record"][data-scope="${capture.scope}"]`)?.focus();
   }
 }
+
+window.addEventListener("mouseup", (event) => {
+  const name = mouseKeys[event.button];
+  if (!recording?.down.has(name)) return;
+  recordRelease(recording, name);
+  updateRecording();
+}, true);
 
 window.addEventListener("keydown", (event) => {
   if (!recording) return;
@@ -642,11 +679,13 @@ window.addEventListener("keydown", (event) => {
   event.preventDefault();
   event.stopPropagation();
   const name = eventKey(event);
-  if (name && !event.repeat && !recording.down.has(name)) captureStep(recording, name);
+  if (name && !event.repeat && !recording.down.has(name)) recordPress(recording, name);
   updateRecording();
 }, true);
 window.addEventListener("keyup", (event) => {
-  if (recording) releaseCaptured(recording, eventKey(event));
+  if (!recording) return;
+  recordRelease(recording, eventKey(event));
+  updateRecording();
 }, true);
 window.addEventListener("blur", () => {
   if (!recording) return;

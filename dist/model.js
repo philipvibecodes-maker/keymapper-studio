@@ -99,11 +99,67 @@ function textExpression(text, macroNames) {
   return literals.join(" ");
 }
 
+// A recording is made of separate presses, chords, and held groups. A flat
+// set of overlapping keys loses releases that happen while another key is down.
+export function stepsFromRecording(events) {
+  const steps = [];
+  const down = new Set();
+  let start = 0;
+  for (const [index, event] of events.entries()) {
+    if (event.down) down.add(event.key);
+    else down.delete(event.key);
+    if (!down.size) {
+      steps.push(recordedGroup(events.slice(start, index + 1)));
+      start = index + 1;
+    }
+  }
+  return steps;
+}
+
+function recordedGroup(events) {
+  const firstRelease = events.findIndex(({ down }) => !down);
+  const presses = events.filter(({ down }) => down);
+  if (firstRelease === presses.length) {
+    return { type: "keys", keys: presses.map(({ key }) => key) };
+  }
+
+  const lastPress = events.findLastIndex(({ down }) => down);
+  const tail = new Set(events.slice(lastPress + 1).map(({ key }) => key));
+  const seen = new Set();
+  const repeated = new Set();
+  for (const { key } of presses) {
+    if (seen.has(key)) repeated.add(key);
+    seen.add(key);
+  }
+
+  const held = new Set();
+  for (const { key } of events.slice(0, firstRelease)) {
+    if (!tail.has(key) || repeated.has(key)) break;
+    held.add(key);
+  }
+  const firstHeldRelease = events.findIndex(({ key, down }) => !down && held.has(key));
+  if (!held.size || events.slice(firstHeldRelease).some(({ key }) => !held.has(key))) {
+    throw new Error("These presses overlap in a way the visual recorder cannot save. Record them again with separate taps or a held key around the whole sequence.");
+  }
+  return {
+    type: "keys",
+    shape: "held",
+    keys: [...held],
+    sequence: stepsFromRecording(events.filter(({ key }) => !held.has(key))),
+  };
+}
+
+export const keysInStep = (step) => [...step.keys, ...(step.sequence ?? []).flatMap(keysInStep)];
+
 export function stepText(step, macros = []) {
   const validKeys = (list) => list.length && list.every(isKey);
   if (step.type === "keys") {
     if (!validKeys(step.keys)) throw new Error("Choose valid Keymapper keys.");
     const names = step.keys.map(canonicalKey);
+    if (step.sequence?.length) {
+      const held = names.length === 1 ? names[0] : `(${names.join(" ")})`;
+      return `${held}{${step.sequence.map((child) => stepText(child, macros)).join(" ")}}`;
+    }
     if (step.shape === "held" && names.length > 1) {
       const held = names.slice(0, -1);
       return `${held.length === 1 ? held[0] : `(${held.join(" ")})`}{${names.at(-1)}}`;
@@ -167,10 +223,11 @@ export function configWithRuleNames(state) {
 export const configText = (state) => configWithRuleNames(state).text;
 
 function triggerSignature(steps) {
-  return JSON.stringify(steps.map(({ keys, shape }) => {
+  return JSON.stringify(steps.map(({ keys, shape, sequence }) => {
     const names = keys.map(displayKey);
+    if (sequence?.length) return ["held", names.sort(), triggerSignature(sequence)];
     if (names.length === 1) return ["key", names[0]];
-    if (shape === "held") return ["held", names.slice(0, -1).sort(), names.at(-1)];
+    if (shape === "held") return ["held", names.slice(0, -1).sort(), triggerSignature([key(names.at(-1))])];
     return ["chord", names.sort()];
   }));
 }

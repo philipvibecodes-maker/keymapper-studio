@@ -16,7 +16,7 @@ async function runCtl(program, args) {
   } catch (error) {
     // 5.8.1 reports successful generic requests as KeyState::Up (exit 1).
     // Check what the daemon actually sends instead of relying on this status.
-    if (error.code !== 1) throw error;
+    if (error.code !== 1) throw new Error(`keymapperctl returned status ${error.code}`, { cause: error });
   }
 }
 
@@ -149,9 +149,9 @@ test("Keymapper 5.8.1 loads the downloaded config and sends real Linux keyboard 
 
     for (const [trigger, output, , , injectCommand] of cases) {
       const start = events.length;
-      await runCtl("bash", ["-c", injectCommand]);
-      // A direct Z release marks the end of each case, including suppressed output.
-      await runCtl("keymapperctl", ["--output", "Z"]);
+      // On the same connection, a direct Z release marks the end of the input trial.
+      const withTimeout = injectCommand.replace("keymapperctl ", "keymapperctl --timeout 1200 ");
+      await runCtl("bash", ["-c", withTimeout + " --output Z"]);
       let batch;
       await expect.poll(() => {
         batch = events.slice(start);

@@ -3,6 +3,7 @@
 #include "config/get_key_name.h"
 #include "runtime/Timeout.h"
 #include "server/ServerState.h"
+#include <algorithm>
 #include <cmath>
 #include <emscripten.h>
 #include <sstream>
@@ -68,7 +69,8 @@ public:
   void disconnect() override {}
   bool send_triggered_action(int index) override {
     const auto& action = actions.at(index);
-    push("action", action.type == Config::ActionType::terminal_command ? action.value : "Toggle Keymapper");
+    if (action.type == Config::ActionType::toggle_active) ++pending_toggles;
+    else push("action", action.value);
     return true;
   }
   bool send_virtual_key_state(Key key, KeyState state) override {
@@ -78,27 +80,36 @@ public:
   bool send_next_key_info(const std::vector<Key>&, const DeviceDesc&) override { return false; }
   bool read_messages(MessageHandler&, std::optional<Duration>) override { return false; }
 
+  unsigned pending_toggles = 0;
+
 private:
   std::vector<Config::Action> actions;
 };
 
 class BrowserState : public ServerState {
 public:
-  explicit BrowserState(std::vector<Config::Action> actions)
-    : ServerState(std::make_unique<BrowserPort>(std::move(actions))) {}
+  BrowserState(std::unique_ptr<BrowserPort> port, BrowserPort& control)
+    : ServerState(std::move(port)), control(control) {}
 
   void load(Config cfg, const char* window_class, const char* window_title, const char* window_path,
       const char* device_name, const char* device_id) {
     auto stages = std::vector<StagePtr>();
     auto contexts = std::vector<Stage::Context>();
-    auto active = std::vector<int>();
+    const auto can_toggle = std::any_of(cfg.actions.begin(), cfg.actions.end(), [](const auto& action) {
+      return action.type == Config::ActionType::toggle_active;
+    });
+    if (can_toggle) inactive_contexts.push_back(0);
+    device_filters = std::move(cfg.grab_device_filters);
+    this->device_name = device_name;
+    this->device_id = device_id;
     for (auto i = 0; i < static_cast<int>(cfg.contexts.size()); ++i) {
       auto& input = cfg.contexts[i];
       if (!contexts.empty() && input.begin_stage) {
         stages.push_back(std::make_unique<Stage>(std::move(contexts)));
         contexts.clear();
       }
-      if (input.matches(window_class, window_title, window_path)) active.push_back(i);
+      if ((can_toggle && i == 0) || input.matches(window_class, window_title, window_path))
+        active_contexts.push_back(i);
       auto& context = contexts.emplace_back();
       for (auto& mapping : input.inputs)
         context.inputs.push_back({ std::move(mapping.input), mapping.output_index, mapping.source_line });
@@ -115,7 +126,8 @@ public:
     on_configuration_message(std::make_unique<MultiStage>(std::move(stages)));
     on_directives_message(cfg.server_directives);
     set_device_descs({ DeviceDesc{ device_name, device_id } });
-    set_active_contexts(active);
+    set_active_contexts(active_contexts);
+    apply_toggles();
   }
 
   void advance(Clock::time_point target) {
@@ -136,7 +148,7 @@ public:
         cancel_timeout();
         translate_input(make_input_timeout_event(std::chrono::round<std::chrono::milliseconds>(elapsed)), Stage::any_device_index);
       }
-      if (!flush_scheduled_at() || *flush_scheduled_at() <= clock_time) flush_send_buffer();
+      if (!flush_scheduled_at() || *flush_scheduled_at() <= clock_time) flush();
     }
     throw std::runtime_error("The simulation exceeded its timer limit.");
   }
@@ -147,13 +159,49 @@ public:
       throw std::runtime_error("The trial contains an invalid timestamp.");
     advance(target);
     phase = down ? "Press" : "Release";
-    translate_input({ key, down ? KeyState::Down : KeyState::Up, static_cast<KeyEvent::value_t>(amount) }, 0);
-    if (!flush_scheduled_at()) flush_send_buffer();
+    const auto event = KeyEvent{ key, down ? KeyState::Down : KeyState::Up, static_cast<KeyEvent::value_t>(amount) };
+    const auto grabbed_by_default = is_keyboard_key(key) || has_mouse_mappings();
+    if (evaluate_grab_filters(device_filters, device_name, device_id, grabbed_by_default)) {
+      translate_input(event, 0);
+      if (!flush_scheduled_at()) flush();
+    } else {
+      if (down || is_mouse_wheel(key)) push("forward", key_name(key));
+      on_send_key(event);
+    }
   }
 
-  void finish() { advance(Clock::time_point(max_duration)); }
+  void finish() {
+    // Limit the input timeline independently of delayed output scheduled by it.
+    advance(clock_time + max_duration);
+    if (timeout_start_at() || flush_scheduled_at())
+      throw std::runtime_error("Keymapper still has pending timers after five minutes of output.");
+  }
 
 private:
+  void apply_toggles() {
+    auto count = 0;
+    while (control.pending_toggles) {
+      if (++count > 100) throw std::runtime_error("Keymapper toggled too many times in one event.");
+      --control.pending_toggles;
+      active = !active;
+      push("activation", {}, active);
+      set_active_contexts(active ? active_contexts : inactive_contexts);
+    }
+  }
+
+  void flush() {
+    flush_send_buffer();
+    apply_toggles();
+  }
+
+  BrowserPort& control;
+  bool active = true;
+  std::vector<int> active_contexts;
+  std::vector<int> inactive_contexts;
+  std::vector<GrabDeviceFilter> device_filters;
+  std::string device_name;
+  std::string device_id;
+
   bool on_send_key(const KeyEvent& event) override {
     if (is_mouse_wheel(event.key)) push("wheel", key_name(event.key));
     else push(event.state == KeyState::Up ? "up" : "down", key_name(event.key));
@@ -206,7 +254,9 @@ EMSCRIPTEN_KEEPALIVE const char* load_config(const char* config, const char* lay
     if (!set_browser_layout(layout)) throw std::runtime_error("Choose a supported keyboard layout.");
     auto stream = std::istringstream(config);
     auto parsed = ParseConfig()(stream);
-    auto next = std::make_unique<BrowserState>(std::move(parsed.actions));
+    auto port = std::make_unique<BrowserPort>(parsed.actions);
+    auto& control = *port;
+    auto next = std::make_unique<BrowserState>(std::move(port), control);
     next->load(std::move(parsed), window_class, title, path, device, device_id);
     state = std::move(next);
   });

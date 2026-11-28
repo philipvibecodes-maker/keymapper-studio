@@ -109,3 +109,38 @@ test("shows parser diagnostics and traces terminal actions without running them"
   await run(page);
   await expect(trace).toContainText("Pass-through · A");
 });
+
+test("applies active toggling, device exclusion, and tray icon directives to custom trials", async ({ page }) => {
+  await openSimulator(page);
+  await customConfig(page, '@icon "desktop.svg" "disabled.svg"\n@toggle-active F12\nA >> B');
+  await queue(page, "A", "F12", "A", "F12", "A");
+  await run(page);
+  const trace = page.locator("#trace-content");
+  await expect(trace.locator(".trace-down > span:last-child")).toHaveText(["↓ B", "↓ A", "↓ B"]);
+  await expect(trace).toContainText("Keymapper inactive");
+  await expect(trace).toContainText("Keymapper active");
+
+  await page.getByRole("button", { name: "Clear", exact: true }).click();
+  await page.getByLabel("Trial configuration").fill('@skip-device /.*/\n@grab-device-id "primary"\nA >> B');
+  await page.getByLabel("Device ID").fill("secondary");
+  await queue(page, "A");
+  await run(page);
+  await expect(trace).toContainText("Pass-through · A");
+  await expect(trace).not.toContainText("↓ B");
+  await page.getByLabel("Device ID").fill("primary");
+  await run(page);
+  await expect(trace).toContainText("↓ B");
+});
+
+test("delivers delayed output after the five-minute input boundary", async ({ page }) => {
+  await openSimulator(page);
+  await customConfig(page, "F13 >> A 1000ms B");
+  await page.getByLabel("Pause (ms)").fill("30000");
+  for (let count = 0; count < 9; count++) await page.getByRole("button", { name: "Queue pause" }).click();
+  await page.getByLabel("Pause (ms)").fill("29800");
+  await page.getByRole("button", { name: "Queue pause" }).click();
+  await queue(page, "F13");
+  await run(page);
+  const trace = page.locator("#trace-content");
+  await expect(trace.locator(".trace-down").filter({ hasText: "↓ B" })).toContainText("300800 ms");
+});

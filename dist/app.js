@@ -236,7 +236,7 @@ function traceLabel({ type, detail, value }) {
   const labels = {
     forward: `Pass-through · ${detail}`, down: `↓ ${detail}`, up: `↑ ${detail}`,
     wheel: detail, wait: `Wait ${value} ms`, virtual: `${detail} ${value ? "on" : "off"}`,
-    action: `Action (preview only) · ${detail}`,
+    action: `Action (preview only) · ${detail}`, activation: `Keymapper ${value ? "active" : "inactive"}`,
   };
   return labels[type] ?? detail;
 }

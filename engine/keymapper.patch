@@ -86,7 +86,7 @@ index c0a9de5..1a13a90 100644
  
    struct CommandOutput {
 diff --git a/src/config/ParseConfig.cpp b/src/config/ParseConfig.cpp
-index 6798bd6..d6da1fa 100644
+index 6798bd6..d81365f 100644
 --- a/src/config/ParseConfig.cpp
 +++ b/src/config/ParseConfig.cpp
 @@ -14,7 +14,7 @@
@@ -98,7 +98,35 @@ index 6798bd6..d6da1fa 100644
  const char* current_system = "Linux";
  #elif defined(_WIN32)
  const char* current_system = "Windows";
-@@ -1088,6 +1088,9 @@ void ParseConfig::add_command(KeySequence input, std::string name) {
+@@ -474,17 +474,24 @@ void ParseConfig::parse_directive(It it, const It end) {
+     add_grab_device_filter(true, true);
+   }
+   else if (ident == "icon") {
++    const auto icon_path = [this](std::string filename) {
++#if defined(__EMSCRIPTEN__)
++      // Keep the directive's syntax without opening or expanding desktop paths.
++      return std::filesystem::path(std::move(filename));
++#else
++      return m_base_path / expand_path(std::move(filename));
++#endif
++    };
+     auto filename = read_string(&it, end);
+     if (filename.empty())
+       error("Filename expected");
+-    m_config.icon_filename = m_base_path / expand_path(std::move(filename));
++    m_config.icon_filename = icon_path(std::move(filename));
+     m_config.inactive_icon_filename = m_config.icon_filename;
+ 
+     skip_space(&it, end);
+     if (it != end)
+       if (filename = read_string(&it, end); !filename.empty())
+-        m_config.inactive_icon_filename =
+-          m_base_path / expand_path(std::move(filename));
++        m_config.inactive_icon_filename = icon_path(std::move(filename));
+   }
+   else if (ident == "enforce-lowercase-commands") {
+     m_enforce_lowercase_commands = read_optional_bool();
+@@ -1088,6 +1095,9 @@ void ParseConfig::add_command(KeySequence input, std::string name) {
      command = &m_commands.back();
    }
    context.inputs.push_back({ std::move(input), command->index });
@@ -108,7 +136,7 @@ index 6798bd6..d6da1fa 100644
  }
  
  void ParseConfig::add_mapping(KeySequence input, KeySequence output) {
-@@ -1098,6 +1101,9 @@ void ParseConfig::add_mapping(KeySequence input, KeySequence output) {
+@@ -1098,6 +1108,9 @@ void ParseConfig::add_mapping(KeySequence input, KeySequence output) {
      static_cast<int>(context.outputs.size())
    });
    context.outputs.push_back(std::move(output));
@@ -141,7 +169,7 @@ index ea3268c..814f412 100644
    IntlRo             = 0x0059,
    Convert            = 0x005C,
 diff --git a/src/runtime/Stage.cpp b/src/runtime/Stage.cpp
-index 0656c58..5d4fe95 100644
+index 0656c58..6ebd1bb 100644
 --- a/src/runtime/Stage.cpp
 +++ b/src/runtime/Stage.cpp
 @@ -1,6 +1,11 @@

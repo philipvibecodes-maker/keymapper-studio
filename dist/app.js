@@ -51,7 +51,7 @@ try {
 let view = "mappings";
 let editor;
 let recording;
-let swallowEscapeRepeat = false;
+const consumedRecordingKeys = new Set();
 let toastTimer;
 
 const html = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -930,7 +930,9 @@ function captureTime(capture) {
 function recordPress(capture, name) {
   if (capture.down.has(name)) return;
   capture.down.add(name);
-  capture.events.push({ key: name, down: true, time: captureTime(capture) });
+  const press = { key: name, down: true, time: captureTime(capture) };
+  capture.events.push(press);
+  return press;
 }
 
 function recordRelease(capture, name) {
@@ -963,28 +965,50 @@ function updateRecording() {
   }
 }
 
-const escapeHoldMs = 750;
+const recordingHoldMs = 750;
+const recordingHoldActions = { Escape: "cancel", Enter: "save", NumpadEnter: "save" };
 
-function startEscapeHold(capture) {
-  const progress = capture.bar.querySelector(".escape-progress");
+function startRecordingHold(capture, name, press, activate) {
+  const action = recordingHoldActions[name];
+  const progress = capture.bar.querySelector(`[data-hold-progress="${action}"]`);
   progress.hidden = false;
-  if (!matchMedia("(prefers-reduced-motion: reduce)").matches) {
-    capture.escapeAnimation = progress.firstElementChild.animate(
+  const animation = matchMedia("(prefers-reduced-motion: reduce)").matches ? null
+    : progress.firstElementChild.animate(
       [{ transform: "scaleX(0)" }, { transform: "scaleX(1)" }],
-      { duration: escapeHoldMs, fill: "forwards" },
+      { duration: recordingHoldMs, fill: "forwards" },
     );
-  }
-  capture.escapeTimer = setTimeout(() => {
+  const timer = setTimeout(() => {
     if (recording !== capture) return;
-    stopRecording(false);
-    announce("Recording canceled");
-  }, escapeHoldMs);
+    stopRecordingHold(capture, name);
+    consumedRecordingKeys.add(name);
+    if (action === "cancel") {
+      stopRecording(false);
+      announce("Recording canceled");
+      return;
+    }
+    // The held Enter is a recorder command. A tap remains an input event.
+    if (press) {
+      capture.down.delete(name);
+      capture.events.splice(capture.events.indexOf(press), 1);
+    }
+    if (!capture.events.length) {
+      capture.origin = undefined;
+      capture.bar.querySelector("output").textContent = "Record at least one key before saving.";
+      return;
+    }
+    if (stopRecording(true)) announce("Recording saved");
+  }, recordingHoldMs);
+  capture.holds.set(name, { timer, animation, progress, activate });
 }
 
-function stopEscapeHold(capture) {
-  clearTimeout(capture.escapeTimer);
-  capture.escapeAnimation?.cancel();
-  capture.bar.querySelector(".escape-progress").hidden = true;
+function stopRecordingHold(capture, name) {
+  const hold = capture.holds.get(name);
+  if (!hold) return;
+  capture.holds.delete(name);
+  clearTimeout(hold.timer);
+  hold.animation?.cancel();
+  hold.progress.hidden = ![...capture.holds.values()].some((other) => other.progress === hold.progress);
+  return hold.activate;
 }
 
 const mouseKeys = ["ButtonLeft", "ButtonMiddle", "ButtonRight", "ButtonBack", "ButtonForward"];
@@ -997,8 +1021,13 @@ function startRecording(scope, trigger) {
   bar.setAttribute("aria-label", "Key recorder");
   bar.innerHTML = `<span class="record-dot" aria-hidden="true"></span><output aria-live="polite"></output>
     <div class="actions">${button("finish-recording", "Use recording")}${button("cancel-recording", "Cancel recording")}</div>
-    <div class="recording-shortcut"><span>Hold <kbd>Esc</kbd> to cancel</span>
-      <span class="escape-progress" aria-hidden="true" hidden><span></span></span>
+    <div class="recording-shortcuts">
+      <div class="recording-shortcut"><span>Hold <kbd>Enter</kbd> to save</span>
+        <span class="hold-progress enter-progress" data-hold-progress="save" aria-hidden="true" hidden><span></span></span>
+      </div>
+      <div class="recording-shortcut"><span>Hold <kbd>Esc</kbd> to cancel</span>
+        <span class="hold-progress escape-progress" data-hold-progress="cancel" aria-hidden="true" hidden><span></span></span>
+      </div>
     </div>
     <div class="pointer-capture" aria-label="Mouse recording area">Click or scroll here to record mouse input</div>`;
   const pointer = bar.querySelector(".pointer-capture");
@@ -1026,7 +1055,7 @@ function startRecording(scope, trigger) {
     updateRecording();
   }, { passive: false });
   trigger.parentElement.insertAdjacentElement("afterend", bar);
-  recording = { scope, trigger, bar, down: new Set(), events: [] };
+  recording = { scope, trigger, bar, down: new Set(), events: [], holds: new Map() };
   updateRecording();
   bar.focus();
 }
@@ -1045,8 +1074,10 @@ function stopRecording(apply) {
     }
   }
 
-  if (capture.down.has("Escape")) swallowEscapeRepeat = true;
-  stopEscapeHold(capture);
+  for (const name of capture.holds.keys()) {
+    consumedRecordingKeys.add(name);
+    stopRecordingHold(capture, name);
+  }
   recording = null;
   capture.bar.remove();
   if (!use) {
@@ -1067,6 +1098,7 @@ function stopRecording(apply) {
     renderEditor();
     dialog.querySelector(`[data-action="record"][data-scope="${capture.scope}"]`)?.focus();
   }
+  return true;
 }
 
 window.addEventListener("mouseup", (event) => {
@@ -1077,40 +1109,42 @@ window.addEventListener("mouseup", (event) => {
 }, true);
 
 window.addEventListener("keydown", (event) => {
-  if (!recording && !swallowEscapeRepeat) return;
+  if (!recording && !consumedRecordingKeys.size) return;
   const name = eventKey(event);
-  if (swallowEscapeRepeat && name === "Escape") {
+  if (consumedRecordingKeys.has(name)) {
     if (event.repeat) {
       event.preventDefault();
       event.stopPropagation();
       return;
     }
-    swallowEscapeRepeat = false;
+    consumedRecordingKeys.delete(name);
   }
   if (!recording || event.key === "Tab") return;
-  if (event.target.closest?.("button") && ["Enter", " "].includes(event.key)) return;
+  const targetButton = event.target.closest?.("button");
+  if (targetButton && event.key === " ") return;
   event.preventDefault();
   event.stopPropagation();
   if (name && !event.repeat && !recording.down.has(name)) {
-    recordPress(recording, name);
-    if (name === "Escape") startEscapeHold(recording);
+    const action = recordingHoldActions[name];
+    const activate = action === "save" ? targetButton : null;
+    const press = activate ? null : recordPress(recording, name);
+    if (action) startRecordingHold(recording, name, press, activate);
   }
   updateRecording();
 }, true);
 window.addEventListener("keyup", (event) => {
-  if (!recording && !swallowEscapeRepeat) return;
+  if (!recording && !consumedRecordingKeys.size) return;
   const name = eventKey(event);
-  if (name === "Escape") {
-    if (swallowEscapeRepeat) {
-      swallowEscapeRepeat = false;
-      event.preventDefault();
-      event.stopPropagation();
-    }
-    if (recording) stopEscapeHold(recording);
+  if (consumedRecordingKeys.delete(name)) {
+    event.preventDefault();
+    event.stopPropagation();
+    return;
   }
   if (!recording) return;
+  const activate = stopRecordingHold(recording, name);
   recordRelease(recording, name);
   updateRecording();
+  if (activate && activate === document.activeElement) activate.click();
 }, true);
 window.addEventListener("blur", () => {
   releaseTesterKeys();
@@ -1120,7 +1154,7 @@ window.addEventListener("blur", () => {
 });
 
 dialog.addEventListener("cancel", (event) => {
-  if (editor?.saving || recording || swallowEscapeRepeat) event.preventDefault();
+  if (editor?.saving || recording || consumedRecordingKeys.has("Escape")) event.preventDefault();
 });
 dialog.addEventListener("close", () => { if (!dialog.open) editor = null; });
 dialog.addEventListener("input", (event) => {

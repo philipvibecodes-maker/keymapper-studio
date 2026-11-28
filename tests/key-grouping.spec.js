@@ -71,3 +71,51 @@ test("cancels a simulator recording with Escape and reduced motion", async ({ pa
   await expect(record).toBeFocused();
   await expect(page.locator("#trial-keys")).toHaveText("No keys queued");
 });
+
+test("holds Enter to save an existing recording and keeps quick Enter taps", async ({ page }) => {
+  await page.goto("/");
+  await newMapping(page, "Enter gestures", "F13");
+  const modal = editor(page);
+  const record = modal.getByRole("button", { name: "Record output" });
+  await record.click();
+
+  await page.keyboard.down("Enter");
+  await expect(modal.locator("output")).toHaveText("Record at least one key before saving.");
+  await page.keyboard.up("Enter");
+  await expect(modal.getByRole("button", { name: "Use recording" })).toBeVisible();
+
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("KeyA");
+  await expect(modal.locator("output")).toHaveText("Enter A");
+  await page.keyboard.down("Enter");
+  const progress = modal.locator(".enter-progress");
+  await expect(progress).toBeVisible();
+  expect(await progress.locator("span").evaluate((node) => node.getAnimations().length)).toBe(1);
+  await expect(progress).toBeHidden();
+  await expect(record).toBeFocused();
+  await page.keyboard.down("Enter");
+  await page.keyboard.up("Enter");
+  await expect(modal.getByRole("button", { name: "Use recording" })).toBeHidden();
+
+  await saveMapping(page);
+  await expect(page.locator("#config-preview")).toContainText("F13 >> Enter A");
+  await expect(page.locator("#config-preview")).not.toContainText("F13 >> Enter A Enter");
+});
+
+test("saves a simulator trial when Enter is held over a recorder button", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Simulator" }).click();
+  const record = page.getByRole("button", { name: "Record trial" });
+  await record.click();
+  await page.keyboard.press("CapsLock");
+  const use = page.getByRole("button", { name: "Use recording" });
+  await use.focus();
+  await page.keyboard.down("Enter");
+  await expect(page.locator(".enter-progress")).toBeVisible();
+  await expect(use).toBeHidden();
+  await page.keyboard.up("Enter");
+  await expect(record).toBeFocused();
+  await expect(page.locator("#trial-keys")).toHaveText("Recorded · 2 events");
+  await page.getByRole("button", { name: "Run simulation" }).click();
+  await expect(page.locator(".trace")).toContainText("↓ Escape");
+});

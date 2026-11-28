@@ -219,9 +219,11 @@ dialog form { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; max-h
 .recording output { flex: 1 1 120px; min-width: 0; overflow-wrap: anywhere; font: .78rem var(--mono); }
 .pointer-capture { flex: 1 0 100%; padding: 7px; border: 1px dashed #8e7060; border-radius: 5px; text-align: center; color: var(--muted); font-size: .76rem; cursor: crosshair; }
 .record-dot { width: 8px; height: 8px; border-radius: 50%; background: #ffaeb0; box-shadow: 0 0 0 3px #ffaeb02b; }
-.recording-shortcut { display: flex; flex: 1 0 100%; align-items: center; gap: 7px; color: var(--muted); font-size: .76rem; }
-.escape-progress { flex: 1; max-width: 170px; height: 5px; overflow: hidden; border-radius: 4px; background: #514042; }
-.escape-progress > span { display: block; width: 100%; height: 100%; background: #ffaeb0; transform-origin: left; }
+.recording-shortcuts { flex: 1 0 100%; display: grid; gap: 4px; }
+.recording-shortcut { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: .76rem; }
+.hold-progress { flex: 1; max-width: 170px; height: 5px; overflow: hidden; border-radius: 4px; background: #514042; }
+.hold-progress > span { display: block; width: 100%; height: 100%; background: #ffaeb0; transform-origin: left; }
+.enter-progress > span { background: var(--accent); }
 .keyboard-scroll { width: 100%; overflow-x: auto; padding: 0 18px 12px; }
 .keyboard-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .keyboard {
